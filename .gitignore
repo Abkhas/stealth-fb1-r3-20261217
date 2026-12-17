@@ -1,0 +1,7 @@
+# Hand-in scratch output, downloaded kit, and transcript bundle
+out/
+dist/
+best-stealth-game-20261216-1200-kit/
+kit.tar.gz
+fb-stealth-r3-transcripts.tar.gz
+*.log
