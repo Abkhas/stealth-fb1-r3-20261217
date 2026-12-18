@@ -1,6 +1,6 @@
 // Low-level drawing helpers shared by every renderer: canvas fit, rounded rects, text with a
 // 12px floor, pills, cards, meters and money formatting. One job: put ink on the 1024x640 sheet.
-import { VIEW, FONT, MONO, PALETTE } from './config.js';
+import { VIEW, FONT, MONO, SERIF, PALETTE } from './config.js';
 
 export const MIN_TEXT = 12;
 
@@ -52,14 +52,14 @@ export function fillRR(ctx, x, y, w, h, r, fill, stroke, lineWidth = 1) {
   }
 }
 
-export function fontStr(size, weight = 600, mono = false) {
+export function fontStr(size, weight = 600, mono = false, serif = false) {
   const s = Math.max(MIN_TEXT, Math.round(size));
-  return `${weight} ${s}px ${mono ? MONO : FONT}`;
+  return `${weight} ${s}px ${serif ? SERIF : mono ? MONO : FONT}`;
 }
 
 export function text(ctx, str, x, y, opts = {}) {
   const size = Math.max(MIN_TEXT, opts.size || 13);
-  ctx.font = fontStr(size, opts.weight ?? 600, opts.mono);
+  ctx.font = fontStr(size, opts.weight ?? 600, opts.mono, opts.serif);
   ctx.fillStyle = opts.color || PALETTE.text;
   ctx.textAlign = opts.align || 'left';
   ctx.textBaseline = opts.baseline || 'alphabetic';
@@ -74,18 +74,18 @@ export function text(ctx, str, x, y, opts = {}) {
   return ctx.measureText(String(str)).width;
 }
 
-export function measure(ctx, str, size, weight = 600, mono = false) {
-  ctx.font = fontStr(size, weight, mono);
+export function measure(ctx, str, size, weight = 600, mono = false, serif = false) {
+  ctx.font = fontStr(size, weight, mono, serif);
   return ctx.measureText(String(str)).width;
 }
 
-export function wrapText(ctx, str, maxWidth, size, weight = 600, mono = false) {
+export function wrapText(ctx, str, maxWidth, size, weight = 600, mono = false, serif = false) {
   const words = String(str).split(/\s+/);
   const lines = [];
   let line = '';
   for (const w of words) {
     const test = line ? `${line} ${w}` : w;
-    if (measure(ctx, test, size, weight, mono) > maxWidth && line) {
+    if (measure(ctx, test, size, weight, mono, serif) > maxWidth && line) {
       lines.push(line);
       line = w;
     } else {

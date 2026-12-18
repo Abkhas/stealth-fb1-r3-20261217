@@ -4,9 +4,12 @@ import { GRADE, MEDALS, PRICES } from './config.js';
 import { nextLevelIndex } from './campaign.js';
 
 export function payoutFor(state) {
-  const gross =
+  const potential =
     state.player.caseState === 'banked' ? PRICES.bank : state.player.caseState === 'carried' ? PRICES.carry : 0;
-  return { gross, tolls: state.tolls, net: gross - state.tolls };
+  const escaped = state.status === 'escaped';
+  const gross = escaped ? potential : 0;
+  const lost = escaped ? 0 : potential;
+  return { gross, potential, lost, tolls: state.tolls, net: gross - state.tolls };
 }
 
 export function gradeFor(state, level) {

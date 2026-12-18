@@ -2,6 +2,7 @@
 // one-shot brake cord (free, freezes the train clock 6 s, raises every conductor 28% WARY).
 import { LAYOUT, PLAYER, PRICES } from './config.js';
 import { clamp, dist } from './geometry.js';
+import { pointInRect } from './maze.js';
 import { emitNoise } from './noise.js';
 import { brakeHeat, resetGuardSuspicion } from './detection.js';
 
@@ -65,21 +66,28 @@ export function startDash(state, mx, my) {
   return true;
 }
 
+function coinBlocked(state, x, y) {
+  if (x < FLOOR.x + 8 || x > FLOOR.x + FLOOR.w - 8 || y < FLOOR.y + 8 || y > FLOOR.y + FLOOR.h - 8) return true;
+  const walls = state.level.walls || [];
+  for (let i = 0; i < walls.length; i += 1) {
+    if (pointInRect(x, y, walls[i], 6)) return true;
+  }
+  for (let i = 0; i < state.level.covers.length; i += 1) {
+    if (pointInRect(x, y, state.level.covers[i], 6)) return true;
+  }
+  return false;
+}
+
 function coinLanding(state) {
   const p = state.player;
-  let lx = p.x + Math.cos(p.facing) * PRICES.coinRange;
-  let ly = p.y + Math.sin(p.facing) * PRICES.coinRange;
-  lx = clamp(lx, FLOOR.x + 14, FLOOR.x + FLOOR.w - 14);
-  ly = clamp(ly, FLOOR.y + 14, FLOOR.y + FLOOR.h - 14);
-  for (let i = 0; i < state.level.covers.length; i += 1) {
-    const c = state.level.covers[i];
-    if (lx > c.x - 6 && lx < c.x + c.w + 6 && ly > c.y - 6 && ly < c.y + c.h + 6) {
-      lx = p.x + Math.cos(p.facing) * 34;
-      ly = p.y + Math.sin(p.facing) * 34;
-      break;
-    }
+  const tries = [PRICES.coinRange, 64, 34];
+  for (let i = 0; i < tries.length; i += 1) {
+    const d = tries[i];
+    const lx = clamp(p.x + Math.cos(p.facing) * d, FLOOR.x + 14, FLOOR.x + FLOOR.w - 14);
+    const ly = clamp(p.y + Math.sin(p.facing) * d, FLOOR.y + 14, FLOOR.y + FLOOR.h - 14);
+    if (!coinBlocked(state, lx, ly)) return { x: lx, y: ly };
   }
-  return { x: lx, y: ly };
+  return { x: p.x, y: p.y };
 }
 
 export function throwCoin(state) {

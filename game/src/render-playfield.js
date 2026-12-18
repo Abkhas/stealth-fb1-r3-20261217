@@ -1,718 +1,908 @@
-// Playfield renderer: carriage walls and windows, floor and aisle, the moving dark band, the 20
-// cover kinds, solid red vision cones, the glowing jewel case, the green EXIT badge, the four
-// conductors with their state pills, the thief, coins, noise rings and the safe dashed ghost.
-import { LAYOUT, PALETTE, GUARD_STYLE, CLOCK, PLAYER } from './config.js';
+// Playfield renderer: the walled carriage maze, dark band, jewel case, EXIT gate, cover pieces,
+// raycast vision cones, conductor figures with attached chips, the outlined thief and the route
+// arrow to the rear door. One coordinate system (the 1024x640 sheet) for shots and live play.
+import { LAYOUT, PALETTE, GUARD, GUARD_STYLE } from './config.js';
+import { ROOMS, CORRIDORS, DOORS, WALLS, FLOOR, BOARD } from './maze.js';
 import { conePolygon } from './vision-cone.js';
-import { fillRR, rr, text, pill, money, secs, hexA, measure } from './render-core.js';
+import { playerCoverState } from './player.js';
+import { findRoute } from './route.js';
+import { clamp } from './geometry.js';
+import { fillRR, fontStr, text, measure, secs, hexA, pill } from './render-core.js';
 
-const FLOOR = LAYOUT.floor;
+const ROOM_LABEL_POS = {
+  sleeperA: { x: 262, y: 226, align: 'right' },
+  sleeperB: { x: 564, y: 226, align: 'right' },
+  dining: { x: 856, y: 226, align: 'right' },
+  mail: { x: 262, y: 472, align: 'right' },
+  luggage: { x: 564, y: 472, align: 'right' },
+  cabin: { x: 780, y: 472, align: 'right' },
+};
 
-function inPoly(px, py, poly) {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i, i += 1) {
-    const xi = poly[i][0];
-    const yi = poly[i][1];
-    const xj = poly[j][0];
-    const yj = poly[j][1];
-    if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
+const GUARD_HEIGHT = { tall: 46, broad: 42, hunched: 38, slim: 38 };
+
+function strokeLine(ctx, x1, y1, x2, y2, color, width) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
 }
 
-function drawWalls(ctx, state) {
-  const clock = state.clock;
-  // Carriage shell around the floor.
-  ctx.fillStyle = PALETTE.wall;
-  ctx.fillRect(0, 48, 736, 48);
-  ctx.fillRect(0, 48, 20, 452);
-  ctx.fillRect(716, 48, 20, 452);
-  ctx.fillRect(0, 488, 736, 12);
-  // Wall trim lines.
-  ctx.fillStyle = PALETTE.wallTrim;
-  ctx.fillRect(0, 92, 736, 4);
-  ctx.fillRect(16, 48, 4, 452);
-  ctx.fillRect(716, 48, 4, 452);
-  ctx.fillRect(0, 488, 736, 3);
-
-  // Four carriage windows: tunnel-dark with streaks, or station-lit with platform glow.
-  const lit = clock.mode === 'station';
-  const wins = [[58, 130], [214, 286], [370, 442], [526, 598]];
-  for (let i = 0; i < wins.length; i += 1) {
-    const [x0, x1] = wins[i];
-    const w = x1 - x0;
-    const y = 58;
-    const h = 28;
-    fillRR(ctx, x0, y, w, h, 5, lit ? '#ffb347' : '#0a0c1c', lit ? '#ffe2a8' : '#2b3456', 2);
-    if (lit) {
-      // Station platform: pillars and a warm floor line.
-      ctx.fillStyle = '#8a5a1c';
-      ctx.fillRect(x0 + 6, y + h - 7, w - 12, 5);
-      ctx.fillStyle = '#5a3a12';
-      for (let k = 0; k < 3; k += 1) ctx.fillRect(x0 + 16 + k * 30, y + 4, 5, h - 11);
-    } else {
-      // Tunnel: speed streaks sliding with the clock.
-      ctx.fillStyle = '#3a4680';
-      const shift = (clock.u * 60) % 24;
-      for (let k = 0; k < 5; k += 1) {
-        const sx = x0 + ((k * 26 + shift) % (w - 18)) + 4;
-        ctx.fillRect(sx, y + 5 + (k % 3) * 7, 12, 2);
-      }
-    }
-    // Curtain edges.
-    ctx.fillStyle = '#3a2a22';
-    ctx.fillRect(x0 - 4, y - 3, 6, h + 6);
-    ctx.fillRect(x1 - 2, y - 3, 6, h + 6);
-  }
-  // Brass carriage plate between windows.
-  fillRR(ctx, 306, 62, 60, 20, 4, '#3a2a18', '#d9a441', 1.5);
-  text(ctx, 'CAR ' + String(state.level.carriage).padStart(2, '0'), 336, 76.5, { size: 12, weight: 700, color: '#ffd24a', align: 'center' });
-  fillRR(ctx, 462, 62, 60, 20, 4, '#3a2a18', '#d9a441', 1.5);
-  text(ctx, 'STOP ' + state.level.stop + '/8', 492, 76.5, { size: 12, weight: 700, color: '#ffd24a', align: 'center' });
-
-  // Wall lamps.
-  for (const lx of [30, 368, 706]) {
-    ctx.fillStyle = hexA(PALETTE.gold, 0.18);
-    ctx.beginPath();
-    ctx.arc(lx, 70, 16, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ffe6a8';
-    ctx.beginPath();
-    ctx.arc(lx, 70, 5, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  // Bottom wall rivets.
-  ctx.fillStyle = PALETTE.wallLight;
-  for (let x = 24; x < 716; x += 32) ctx.fillRect(x, 493, 4, 3);
-}
-
-function drawFloor(ctx, state) {
+function drawFloor(ctx) {
   ctx.fillStyle = PALETTE.floor;
   ctx.fillRect(FLOOR.x, FLOOR.y, FLOOR.w, FLOOR.h);
-  // Plank seams.
-  ctx.fillStyle = PALETTE.floorDark;
-  for (let y = FLOOR.y + 22; y < FLOOR.y + FLOOR.h; y += 26) {
-    ctx.fillRect(FLOOR.x, y, FLOOR.w, 2);
+  for (const r of ROOMS) {
+    ctx.fillStyle = r.tint;
+    ctx.fillRect(r.x, r.y, r.w, r.h);
   }
-  ctx.fillStyle = PALETTE.floorLine;
-  for (let x = FLOOR.x + 18; x < FLOOR.x + FLOOR.w; x += 58) {
-    for (let y = FLOOR.y; y < FLOOR.y + FLOOR.h; y += 52) {
-      ctx.fillRect(x + ((y / 52) % 2) * 28, y + 2, 2, 24);
+  for (const c of CORRIDORS) {
+    ctx.fillStyle = PALETTE.aisle;
+    ctx.fillRect(c.x, c.y, c.w, c.h);
+  }
+  // Plank seams: horizontal boards with staggered vertical joints.
+  ctx.strokeStyle = 'rgba(30,18,10,0.30)';
+  ctx.lineWidth = 1;
+  for (let y = FLOOR.y + 10; y < FLOOR.y + FLOOR.h; y += 12) {
+    ctx.beginPath();
+    ctx.moveTo(FLOOR.x, y + 0.5);
+    ctx.lineTo(FLOOR.x + FLOOR.w, y + 0.5);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(30,18,10,0.22)';
+  for (let row = 0; row < 36; row += 1) {
+    const y = FLOOR.y + row * 12;
+    const off = (row * 37) % 61;
+    for (let x = FLOOR.x + off; x < FLOOR.x + FLOOR.w; x += 64) {
+      ctx.beginPath();
+      ctx.moveTo(x + 0.5, y);
+      ctx.lineTo(x + 0.5, y + 12);
+      ctx.stroke();
     }
   }
-  // Aisle runner: one horizontal spine at the bot's travel line and one vertical spine to the case.
-  ctx.fillStyle = PALETTE.aisle;
-  ctx.fillRect(FLOOR.x, 286, FLOOR.w, 24);
-  ctx.fillRect(582, FLOOR.y, 24, FLOOR.h);
-  ctx.fillStyle = '#8d6a4d';
-  ctx.fillRect(FLOOR.x, 286, FLOOR.w, 2);
-  ctx.fillRect(FLOOR.x, 308, FLOOR.w, 2);
-  ctx.fillRect(582, FLOOR.y, 2, FLOOR.h);
-  ctx.fillRect(604, FLOOR.y, 2, FLOOR.h);
-  // Stitch marks on the runner.
-  ctx.fillStyle = '#c9a24a';
-  for (let x = FLOOR.x + 8; x < FLOOR.x + FLOOR.w; x += 16) ctx.fillRect(x, 296, 6, 2);
-  for (let y = FLOOR.y + 8; y < FLOOR.y + FLOOR.h; y += 16) ctx.fillRect(592, y, 2, 6);
-  // Floor edge shadow.
-  ctx.strokeStyle = '#1a120c';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(FLOOR.x + 1, FLOOR.y + 1, FLOOR.w - 2, FLOOR.h - 2);
+  // Carpet runners down the central passage and both vertical passages.
+  ctx.fillStyle = '#6d3f3a';
+  ctx.fillRect(18, 250, 844, 22);
+  ctx.fillRect(287, 44, 22, 432);
+  ctx.fillRect(589, 44, 22, 432);
+  ctx.strokeStyle = 'rgba(255,210,74,0.38)';
+  ctx.lineWidth = 1.5;
+  for (const [x1, y1, x2, y2] of [
+    [18, 251, 862, 251], [18, 271, 862, 271],
+    [288, 44, 288, 476], [308, 44, 308, 476],
+    [590, 44, 590, 476], [610, 44, 610, 476],
+  ]) {
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+  }
+  ctx.fillStyle = 'rgba(255,210,74,0.30)';
+  for (let x = 30; x < 860; x += 18) {
+    ctx.beginPath();
+    ctx.moveTo(x, 261);
+    ctx.lineTo(x + 4, 257);
+    ctx.lineTo(x + 8, 261);
+    ctx.lineTo(x + 4, 265);
+    ctx.closePath();
+    ctx.fill();
+  }
+  for (const cx of [298, 600]) {
+    for (let y = 54; y < 474; y += 18) {
+      ctx.beginPath();
+      ctx.moveTo(cx, y);
+      ctx.lineTo(cx + 4, y + 4);
+      ctx.lineTo(cx, y + 8);
+      ctx.lineTo(cx - 4, y + 4);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  // Warm carriage windows along the top rooms.
+  for (const r of ROOMS) {
+    if (r.y > 100) continue;
+    const total = 3 * 46 + 2 * 18;
+    const start = r.x + (r.w - total) / 2;
+    for (let i = 0; i < 3; i += 1) {
+      const wx = start + i * 64;
+      ctx.fillStyle = 'rgba(255,225,160,0.22)';
+      ctx.fillRect(wx - 4, 44, 54, 10);
+      ctx.fillStyle = 'rgba(255,232,176,0.72)';
+      ctx.fillRect(wx, 45, 46, 5);
+    }
+  }
+  // Soft inner shadow around the carriage floor.
+  const top = ctx.createLinearGradient(0, FLOOR.y, 0, FLOOR.y + 16);
+  top.addColorStop(0, 'rgba(0,0,0,0.38)');
+  top.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = top;
+  ctx.fillRect(FLOOR.x, FLOOR.y, FLOOR.w, 16);
+  const bottom = ctx.createLinearGradient(0, FLOOR.y + FLOOR.h - 16, 0, FLOOR.y + FLOOR.h);
+  bottom.addColorStop(0, 'rgba(0,0,0,0)');
+  bottom.addColorStop(1, 'rgba(0,0,0,0.38)');
+  ctx.fillStyle = bottom;
+  ctx.fillRect(FLOOR.x, FLOOR.y + FLOOR.h - 16, FLOOR.w, 16);
+  const left = ctx.createLinearGradient(FLOOR.x, 0, FLOOR.x + 14, 0);
+  left.addColorStop(0, 'rgba(0,0,0,0.32)');
+  left.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = left;
+  ctx.fillRect(FLOOR.x, FLOOR.y, 14, FLOOR.h);
+  const right = ctx.createLinearGradient(FLOOR.x + FLOOR.w - 14, 0, FLOOR.x + FLOOR.w, 0);
+  right.addColorStop(0, 'rgba(0,0,0,0)');
+  right.addColorStop(1, 'rgba(0,0,0,0.32)');
+  ctx.fillStyle = right;
+  ctx.fillRect(FLOOR.x + FLOOR.w - 14, FLOOR.y, 14, FLOOR.h);
 }
 
 function drawBand(ctx, state) {
-  const clock = state.clock;
-  const x = Math.max(FLOOR.x, clock.x);
-  const x2 = Math.min(FLOOR.x + FLOOR.w, clock.x2);
-  const w = Math.max(0, x2 - x);
-  ctx.fillStyle = hexA(PALETTE.band, 0.88);
-  ctx.fillRect(x, FLOOR.y, w, FLOOR.h);
-  ctx.fillStyle = hexA(PALETTE.bandInner, 0.55);
-  ctx.fillRect(x + 4, FLOOR.y, Math.max(0, w - 8), FLOOR.h);
-  // Bright edges.
-  ctx.fillStyle = PALETTE.bandEdge;
-  ctx.fillRect(x - 2, FLOOR.y, 4, FLOOR.h);
-  ctx.fillRect(x2 - 2, FLOOR.y, 4, FLOOR.h);
+  const c = state.clock;
+  const x = Math.max(FLOOR.x, c.x);
+  const x2 = Math.min(FLOOR.x + FLOOR.w, c.x2);
+  if (x2 <= x) return;
+  ctx.fillStyle = c.tunnel ? 'rgba(20,24,74,0.44)' : 'rgba(20,24,74,0.34)';
+  ctx.fillRect(x, FLOOR.y, x2 - x, FLOOR.h);
+  const grad = ctx.createLinearGradient(x, 0, x2, 0);
+  grad.addColorStop(0, 'rgba(127,140,255,0.20)');
+  grad.addColorStop(0.15, 'rgba(127,140,255,0)');
+  grad.addColorStop(0.85, 'rgba(127,140,255,0)');
+  grad.addColorStop(1, 'rgba(127,140,255,0.20)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(x, FLOOR.y, x2 - x, FLOOR.h);
+  ctx.strokeStyle = 'rgba(127,140,255,0.32)';
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.moveTo(x, FLOOR.y);
+  ctx.lineTo(x, FLOOR.y + FLOOR.h);
+  ctx.moveTo(x2, FLOOR.y);
+  ctx.lineTo(x2, FLOOR.y + FLOOR.h);
+  ctx.stroke();
+  ctx.strokeStyle = '#b4beff';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(x, FLOOR.y);
+  ctx.lineTo(x, FLOOR.y + FLOOR.h);
+  ctx.moveTo(x2, FLOOR.y);
+  ctx.lineTo(x2, FLOOR.y + FLOOR.h);
+  ctx.stroke();
 }
 
-// Band label pill at the top of the band; drawn last so cones and guards never hide it.
+function bandLabelRect(ctx, state) {
+  const c = state.clock;
+  const x = Math.max(FLOOR.x, c.x);
+  const x2 = Math.min(FLOOR.x + FLOOR.w, c.x2);
+  if (x2 - x < 150) return null;
+  const label = 'DARK BAND · HIDES YOU';
+  const w = Math.ceil(measure(ctx, label, 12, 800) + 20);
+  const cx = (x + x2) / 2;
+  return { label, x: cx - w / 2, y: FLOOR.y + 5, w, h: 20 };
+}
+
 function drawBandLabel(ctx, state) {
-  const clock = state.clock;
-  const x = Math.max(FLOOR.x, clock.x);
-  const x2 = Math.min(FLOOR.x + FLOOR.w, clock.x2);
-  const w = Math.max(0, x2 - x);
-  const label = `DARK BAND ${Math.round(clock.width)}px`;
-  const lw = Math.ceil(measure(ctx, label, 12, 700) + 16);
-  const lx = Math.max(FLOOR.x + 4, Math.min(FLOOR.x + FLOOR.w - lw - 4, x + w / 2 - lw / 2));
-  pill(ctx, label, lx, FLOOR.y + 6, { fill: '#23276a', stroke: PALETTE.bandEdge, color: '#dfe4ff', size: 12, h: 22 });
+  const r = bandLabelRect(ctx, state);
+  if (!r) return;
+  pill(ctx, r.label, r.x, r.y, {
+    size: 12, weight: 800, h: r.h, w: r.w, fill: '#1a1f5e', stroke: '#8f9bff', color: '#e6e9ff', lineWidth: 1.5,
+  });
 }
 
-function drawCoverMotif(ctx, c, x, y, w, h) {
-  const trim = c.trim;
+function drawDoors(ctx) {
+  for (const d of DOORS) {
+    if (d.orient === 'h') {
+      fillRR(ctx, d.x - 2, d.y - 1, d.w + 4, 8, 2, PALETTE.wallBrass, '#3a2a12', 1.5);
+      ctx.fillStyle = '#ffe8b0';
+      ctx.fillRect(d.x, d.y + 1.5, d.w, 1.5);
+    } else {
+      fillRR(ctx, d.x - 1, d.y - 2, 8, d.h + 4, 2, PALETTE.wallBrass, '#3a2a12', 1.5);
+      ctx.fillStyle = '#ffe8b0';
+      ctx.fillRect(d.x + 1.5, d.y, 1.5, d.h);
+    }
+  }
+}
+
+function drawWalls(ctx) {
+  for (const w of WALLS) {
+    ctx.fillStyle = 'rgba(0,0,0,0.32)';
+    ctx.fillRect(w.x + 2, w.y + 3, w.w, w.h);
+  }
+  for (const w of WALLS) {
+    if (w.post) {
+      ctx.fillStyle = PALETTE.wallTrim;
+      ctx.fillRect(w.x, w.y, w.w, w.h);
+      ctx.fillStyle = PALETTE.wallBrass;
+      ctx.beginPath();
+      ctx.arc(w.x + 3, w.y + 3, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      continue;
+    }
+    ctx.fillStyle = PALETTE.wall;
+    ctx.fillRect(w.x, w.y, w.w, w.h);
+    ctx.strokeStyle = PALETTE.wallDark;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(w.x + 0.5, w.y + 0.5, w.w - 1, w.h - 1);
+    if (w.w >= w.h) {
+      ctx.fillStyle = w.outer ? '#5a6ca0' : PALETTE.wallLight;
+      ctx.fillRect(w.x + 1, w.y + 0.5, w.w - 2, 1.5);
+      if (w.outer) {
+        const innerY = w.y < 100 ? w.y + w.h - 2 : w.y;
+        ctx.fillStyle = PALETTE.wallBrass;
+        ctx.fillRect(w.x + 1, innerY, w.w - 2, 2);
+      }
+    } else {
+      ctx.fillStyle = w.outer ? '#5a6ca0' : PALETTE.wallLight;
+      ctx.fillRect(w.x + 0.5, w.y + 1, 1.5, w.h - 2);
+      if (w.outer) {
+        const innerX = w.x < 100 ? w.x + w.w - 2 : w.x;
+        ctx.fillStyle = PALETTE.wallBrass;
+        ctx.fillRect(innerX, w.y + 1, 2, w.h - 2);
+      }
+    }
+  }
+}
+
+function drawRoomLabels(ctx, skipRect) {
+  for (const r of ROOMS) {
+    const pos = ROOM_LABEL_POS[r.id];
+    if (!pos) continue;
+    const w = measure(ctx, r.name, 12, 800);
+    const x = pos.align === 'right' ? pos.x - w : pos.x;
+    fillRR(ctx, x - 6, pos.y - 12, w + 12, 17, 4, 'rgba(9,11,22,0.74)', null);
+    text(ctx, r.name, x, pos.y, { size: 12, weight: 800, color: '#f4efe2' });
+  }
+  for (const [label, cx] of [['V1', 298], ['V2', 600]]) {
+    const w = measure(ctx, label, 12, 800);
+    const rx = cx - w / 2 - 6;
+    if (skipRect && rx < skipRect.x + skipRect.w && rx + w + 12 > skipRect.x && 48 < skipRect.y + skipRect.h && 65 > skipRect.y) continue;
+    fillRR(ctx, rx, 48, w + 12, 17, 4, 'rgba(9,11,22,0.74)', null);
+    text(ctx, label, cx, 60, { size: 12, weight: 800, color: '#f4efe2', align: 'center' });
+  }
+}
+
+function drawCoverMotif(ctx, c) {
+  const x = c.x;
+  const y = c.y + 4;
+  const w = c.w;
+  const h = c.h - 20;
   const cx = x + w / 2;
   const cy = y + h / 2;
-  ctx.save();
-  ctx.strokeStyle = trim;
-  ctx.fillStyle = trim;
-  ctx.lineWidth = 2;
+  const trim = c.trim;
+  const dark = 'rgba(0,0,0,0.32)';
+  const soft = 'rgba(255,255,255,0.16)';
+  const tA = hexA(trim, 0.55);
   switch (c.motif) {
     case 'seat':
-      fillRR(ctx, x + 6, y + 6, w - 12, 12, 4, hexA(trim, 0.35), trim, 1.5);
-      ctx.fillStyle = '#c9a24a';
-      ctx.fillRect(x + 6, y + 22, w - 12, 3);
-      ctx.fillRect(x + 6, y + 28, w - 12, 3);
+      fillRR(ctx, x + 6, y + 2, w - 12, 11, 3, dark, null);
+      fillRR(ctx, x + 6, y + 13, w - 12, h - 15, 3, tA, null);
+      ctx.fillStyle = trim;
+      ctx.beginPath(); ctx.arc(cx - 9, y + 17, 1.8, 0, Math.PI * 2); ctx.arc(cx + 9, y + 17, 1.8, 0, Math.PI * 2); ctx.fill();
+      fillRR(ctx, x + 2, y + 10, 5, h - 13, 2, dark, null);
+      fillRR(ctx, x + w - 7, y + 10, 5, h - 13, 2, dark, null);
       break;
     case 'trunk':
-      ctx.fillRect(x + 3, y + 14, w - 6, 4);
-      fillRR(ctx, cx - 14, y + 10, 8, 12, 2, trim, null);
-      fillRR(ctx, cx + 6, y + 10, 8, 12, 2, trim, null);
+      ctx.fillStyle = dark; ctx.fillRect(x + 4, y + 10, w - 8, 2);
+      ctx.fillStyle = trim; ctx.fillRect(x + 4, y + 9, w - 8, 2);
+      ctx.fillRect(x + 10, y + 2, 4, h - 4);
+      ctx.fillRect(x + w - 14, y + 2, 4, h - 4);
+      fillRR(ctx, cx - 5, y + 12, 10, 9, 2, '#ffd24a', '#3a2a10', 1);
       break;
     case 'crate':
-      ctx.beginPath();
-      ctx.moveTo(x + 5, y + 5);
-      ctx.lineTo(x + w - 5, y + h - 18);
-      ctx.moveTo(x + w - 5, y + 5);
-      ctx.lineTo(x + 5, y + h - 18);
-      ctx.stroke();
-      ctx.strokeRect(x + 4, y + 4, w - 8, h - 8);
+      strokeLine(ctx, x + 6, y + 2, x + w - 6, y + h - 2, trim, 2.5);
+      strokeLine(ctx, x + w - 6, y + 2, x + 6, y + h - 2, trim, 2.5);
+      ctx.strokeStyle = trim; ctx.lineWidth = 2;
+      ctx.strokeRect(x + 4.5, y + 1.5, w - 9, h - 3);
       break;
     case 'trolley':
-      ctx.fillRect(x + 5, y + 10, w - 10, 3);
-      ctx.fillRect(x + 5, y + 26, w - 10, 3);
-      ctx.beginPath();
-      ctx.arc(x + 12, y + h - 12, 5, 0, Math.PI * 2);
-      ctx.arc(x + w - 12, y + h - 12, 5, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.fillStyle = trim; ctx.fillRect(x + 6, y + 2, w - 12, 3);
+      ctx.fillRect(x + 8, y + 2, 3, h - 8);
+      ctx.fillRect(x + w - 11, y + 2, 3, h - 8);
+      ctx.fillRect(x + 5, y + 12, w - 10, 3);
+      ctx.fillRect(x + 5, y + h - 8, w - 10, 3);
+      ctx.fillStyle = dark;
+      ctx.beginPath(); ctx.arc(x + 13, y + h, 4, 0, Math.PI * 2); ctx.arc(x + w - 13, y + h, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = trim;
+      ctx.beginPath(); ctx.arc(x + 13, y + h, 1.6, 0, Math.PI * 2); ctx.arc(x + w - 13, y + h, 1.6, 0, Math.PI * 2); ctx.fill();
       break;
     case 'bags':
-      fillRR(ctx, x + 6, y + 12, w * 0.42, h - 30, 6, hexA(trim, 0.3), trim, 1.5);
-      fillRR(ctx, x + w * 0.5, y + 8, w * 0.4, h - 26, 6, hexA(trim, 0.3), trim, 1.5);
-      ctx.beginPath();
-      ctx.arc(cx - 8, y + 12, 5, Math.PI, 0);
-      ctx.stroke();
+      fillRR(ctx, x + 5, y + 10, 19, h - 10, 4, tA, null);
+      fillRR(ctx, x + w - 24, y + 8, 19, h - 8, 4, dark, null);
+      fillRR(ctx, cx - 10, y + 4, 20, h - 6, 4, tA, null);
+      ctx.strokeStyle = trim; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x + 14, y + 10, 5, Math.PI, 0); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x + w - 14, y + 8, 5, Math.PI, 0); ctx.stroke();
       break;
     case 'mail':
-      ctx.beginPath();
-      ctx.moveTo(x + 5, y + 8);
-      ctx.lineTo(cx, cy - 4);
-      ctx.lineTo(x + w - 5, y + 8);
-      ctx.stroke();
-      ctx.fillRect(x + 5, y + 8, w - 10, 2);
+      fillRR(ctx, x + 7, y + 5, w - 14, h - 10, 2, tA, null);
+      strokeLine(ctx, x + 8, y + 6, cx, y + h / 2 + 2, trim, 2);
+      strokeLine(ctx, x + w - 8, y + 6, cx, y + h / 2 + 2, trim, 2);
+      ctx.fillStyle = trim; ctx.fillRect(x + w - 17, y + 8, 7, 7);
       break;
     case 'bench':
-      for (let k = 0; k < 3; k += 1) ctx.fillRect(x + 5, y + 7 + k * 6, w - 10, 3);
-      ctx.fillRect(x + 8, y + 26, 4, h - 34);
-      ctx.fillRect(x + w - 12, y + 26, 4, h - 34);
+      for (let i = 0; i < 3; i += 1) {
+        ctx.fillStyle = trim; ctx.fillRect(x + 6, y + 4 + i * 6, w - 12, 2.5);
+      }
+      ctx.fillStyle = dark; ctx.fillRect(x + 8, y + h - 8, 4, 8); ctx.fillRect(x + w - 12, y + h - 8, 4, 8);
       break;
     case 'barrel':
-      ctx.beginPath();
-      ctx.arc(cx, cy - 6, w * 0.3, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.fillRect(x + 4, y + 10, w - 8, 3);
-      ctx.fillRect(x + 4, y + h - 26, w - 8, 3);
+      ctx.strokeStyle = dark; ctx.lineWidth = 2;
+      for (let i = 1; i < 4; i += 1) {
+        const bx = x + 5 + ((w - 10) * i) / 4;
+        ctx.beginPath(); ctx.moveTo(bx, y + 3); ctx.lineTo(bx, y + h - 3); ctx.stroke();
+      }
+      ctx.fillStyle = trim; ctx.fillRect(x + 4, y + 6, w - 8, 3); ctx.fillRect(x + 4, y + h - 10, w - 8, 3);
       break;
     case 'cabinet':
-      ctx.strokeRect(x + 6, y + 6, w - 12, h - 30);
-      ctx.beginPath();
-      ctx.moveTo(cx, y + 6);
-      ctx.lineTo(cx, y + h - 24);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(cx - 5, cy - 6, 2, 0, Math.PI * 2);
-      ctx.arc(cx + 5, cy - 6, 2, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.fillStyle = trim; ctx.fillRect(x + 4, y + 2, w - 8, 3);
+      ctx.fillStyle = dark; ctx.fillRect(cx - 1, y + 7, 2, h - 8);
+      ctx.fillStyle = trim;
+      ctx.beginPath(); ctx.arc(cx - 5, cy + 2, 2, 0, Math.PI * 2); ctx.arc(cx + 5, cy + 2, 2, 0, Math.PI * 2); ctx.fill();
       break;
     case 'table':
-      ctx.fillRect(x + 4, y + 8, w - 8, 4);
-      ctx.fillRect(x + 8, y + 12, 4, h - 30);
-      ctx.fillRect(x + w - 12, y + 12, 4, h - 30);
+      fillRR(ctx, x + 4, y + 4, w - 8, 10, 2, tA, null);
+      ctx.fillStyle = dark; ctx.fillRect(x + 8, y + 14, 4, h - 14); ctx.fillRect(x + w - 12, y + 14, 4, h - 14);
+      ctx.strokeStyle = trim; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(cx, y + 9, 3.5, 0, Math.PI * 2); ctx.stroke();
       break;
     case 'piano':
-      ctx.fillStyle = '#f4efe2';
-      ctx.fillRect(x + 6, cy - 2, w - 12, 10);
-      ctx.fillStyle = '#1a1622';
-      for (let k = 0; k < 6; k += 1) ctx.fillRect(x + 11 + k * ((w - 22) / 6), cy - 2, 3, 6);
+      ctx.fillStyle = trim; ctx.fillRect(x + 5, y + 2, w - 10, 2);
+      fillRR(ctx, x + 5, y + h - 12, w - 10, 10, 2, '#f4efe2', null);
+      ctx.fillStyle = '#141826';
+      for (let i = 0; i < 9; i += 1) ctx.fillRect(x + 10 + i * 7, y + h - 12, 3, 6);
       break;
     case 'safe':
-      ctx.beginPath();
-      ctx.arc(cx, cy - 6, 9, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(cx, cy - 6);
-      ctx.lineTo(cx + 5, cy - 11);
-      ctx.stroke();
+      ctx.strokeStyle = trim; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(cx, cy, Math.min(w, h) / 2 - 8, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = trim;
+      ctx.beginPath(); ctx.arc(cx, cy, 4, 0, Math.PI * 2); ctx.fill();
+      strokeLine(ctx, cx - 8, cy, cx + 8, cy, trim, 2.5);
       break;
     case 'rack':
-      ctx.fillRect(x + 6, y + 12, w - 12, 3);
-      ctx.fillRect(x + 6, y + 22, w - 12, 3);
-      for (let k = 0; k < 4; k += 1) fillRR(ctx, x + 10 + k * ((w - 24) / 4), y + 4, 6, 9, 2, trim, null);
-      break;
-    case 'cot':
-      fillRR(ctx, x + 6, y + 8, w * 0.3, h - 28, 5, '#e8dcc0', null);
-      ctx.fillStyle = hexA('#2f6b5a', 0.85);
-      ctx.fillRect(x + w * 0.4, y + 8, w * 0.5, h - 28);
-      break;
-    case 'stove':
-      ctx.beginPath();
-      ctx.arc(cx - 9, cy - 4, 6, 0, Math.PI * 2);
-      ctx.arc(cx + 9, cy - 4, 6, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.fillStyle = '#ff8a2a';
-      ctx.beginPath();
-      ctx.arc(cx, cy + 6, 4, 0, Math.PI * 2);
-      ctx.fill();
-      break;
-    case 'locker':
-      ctx.fillRect(x + 8, y + 6, w - 16, 3);
-      ctx.fillRect(x + 8, y + 12, w - 16, 3);
-      ctx.fillRect(x + 8, y + 18, w - 16, 3);
-      ctx.beginPath();
-      ctx.arc(x + w - 12, y + 30, 2.5, 0, Math.PI * 2);
-      ctx.fill();
-      break;
-    case 'parcel':
-      ctx.fillRect(cx - 2, y + 4, 4, h - 26);
-      ctx.fillRect(x + 4, cy - 8, w - 8, 4);
-      break;
-    case 'drape':
-      for (let k = 0; k < 3; k += 1) {
-        ctx.beginPath();
-        ctx.moveTo(x + 8 + k * ((w - 16) / 2), y + 4);
-        ctx.quadraticCurveTo(x + 4 + k * ((w - 16) / 2) + (k % 2 ? 6 : -2), cy - 6, x + 8 + k * ((w - 16) / 2), y + h - 22);
-        ctx.stroke();
+      ctx.fillStyle = trim; ctx.fillRect(x + 4, y + 3, w - 8, 3);
+      for (let i = 0; i < 3; i += 1) {
+        fillRR(ctx, x + 7 + i * ((w - 14) / 3), y + 8, (w - 20) / 3, h - 10, 3, i % 2 ? tA : dark, null);
       }
       break;
+    case 'cot':
+      fillRR(ctx, x + 5, y + 3, 16, 10, 3, '#f4efe2', null);
+      fillRR(ctx, x + 22, y + 3, w - 27, h - 6, 3, tA, null);
+      ctx.fillStyle = trim; ctx.fillRect(x + 22, y + 8, w - 27, 2);
+      break;
+    case 'stove':
+      fillRR(ctx, x + 7, y + 6, w - 14, h - 12, 3, dark, null);
+      ctx.fillStyle = trim;
+      for (let i = 0; i < 3; i += 1) ctx.fillRect(x + 12, y + 10 + i * 5, w - 24, 2);
+      ctx.beginPath(); ctx.arc(x + w - 12, y + 6, 4, 0, Math.PI * 2); ctx.fill();
+      break;
+    case 'locker':
+      ctx.fillStyle = dark; ctx.fillRect(cx - 1, y + 3, 2, h - 4);
+      ctx.fillStyle = trim;
+      for (let i = 0; i < 3; i += 1) {
+        ctx.fillRect(x + 7, y + 6 + i * 4, 10, 2);
+        ctx.fillRect(x + w - 17, y + 6 + i * 4, 10, 2);
+      }
+      ctx.fillRect(cx - 6, cy + 2, 3, 6); ctx.fillRect(cx + 3, cy + 2, 3, 6);
+      break;
+    case 'parcel':
+      ctx.fillStyle = trim;
+      ctx.fillRect(cx - 1.5, y + 2, 3, h - 4);
+      ctx.fillRect(x + 5, cy - 1.5, w - 10, 3);
+      ctx.beginPath(); ctx.arc(cx, cy, 4, 0, Math.PI * 2); ctx.fill();
+      break;
+    case 'drape':
+      ctx.strokeStyle = trim; ctx.lineWidth = 2;
+      for (let i = 1; i < 4; i += 1) {
+        const dx = x + 4 + ((w - 8) * i) / 4;
+        ctx.beginPath(); ctx.moveTo(dx, y + 2); ctx.quadraticCurveTo(dx + (i % 2 ? 4 : -4), cy, dx, y + h - 2); ctx.stroke();
+      }
+      ctx.fillStyle = trim; ctx.fillRect(x + 3, y + h * 0.55, w - 6, 4);
+      break;
     case 'screen':
-      for (let k = 0; k < 3; k += 1) {
-        ctx.strokeRect(x + 4 + k * ((w - 8) / 3), y + 5, (w - 8) / 3, h - 27);
+      ctx.fillStyle = tA; ctx.fillRect(x + 5, y + 2, w - 10, h - 4);
+      ctx.strokeStyle = trim; ctx.lineWidth = 2.5;
+      for (let i = 0; i < 4; i += 1) {
+        const dx = x + 5 + ((w - 10) * i) / 3;
+        ctx.beginPath(); ctx.moveTo(dx, y + 2); ctx.lineTo(dx, y + h - 2); ctx.stroke();
       }
       break;
     case 'cart':
-      ctx.fillRect(x + 5, y + 10, w - 10, 4);
-      ctx.fillRect(x + 5, y + 22, w - 10, 4);
-      ctx.beginPath();
-      ctx.arc(x + 12, y + h - 12, 5, 0, Math.PI * 2);
-      ctx.arc(x + w - 12, y + h - 12, 5, 0, Math.PI * 2);
-      ctx.stroke();
+      fillRR(ctx, x + 5, y + 5, w - 16, h - 14, 3, tA, null);
+      ctx.fillStyle = dark;
+      ctx.beginPath(); ctx.arc(x + 14, y + h - 4, 4.5, 0, Math.PI * 2); ctx.arc(x + w - 16, y + h - 4, 4.5, 0, Math.PI * 2); ctx.fill();
+      strokeLine(ctx, x + w - 11, y + 8, x + w - 4, y + 2, trim, 3);
       break;
     default:
-      ctx.strokeRect(x + 5, y + 5, w - 10, h - 10);
+      ctx.fillStyle = soft; ctx.fillRect(x + 6, y + 4, w - 12, h - 8);
   }
-  ctx.restore();
 }
 
 function drawCover(ctx, c) {
-  const { x, y, w, h } = c;
-  // Drop shadow.
-  fillRR(ctx, x + 3, y + 4, w, h, 6, 'rgba(0,0,0,0.38)', null);
-  // Body.
-  fillRR(ctx, x, y, w, h, 6, c.color, c.trim, 2);
-  // Top bevel.
-  fillRR(ctx, x + 3, y + 3, w - 6, 4, 2, hexA('#ffffff', 0.14), null);
-  drawCoverMotif(ctx, c, x, y, w, h);
-  // In-world label plate at the bottom edge.
-  const label = c.label;
-  const lw = Math.ceil(measure(ctx, label, 12, 700) + 10);
-  const lx = x + (w - lw) / 2;
-  const ly = y + h - 19;
-  fillRR(ctx, lx, ly, lw, 16, 4, 'rgba(8,10,20,0.82)', hexA(c.trim, 0.7), 1);
-  text(ctx, label, x + w / 2, ly + 12.5, { size: 12, weight: 700, color: '#fff4d8', align: 'center' });
+  fillRR(ctx, c.x + 2, c.y + 3, c.w, c.h, 5, 'rgba(0,0,0,0.36)', null);
+  fillRR(ctx, c.x, c.y, c.w, c.h, 5, c.color, '#0e0a08', 2);
+  fillRR(ctx, c.x + 2, c.y + 2, c.w - 4, 4, 2, 'rgba(255,255,255,0.16)', null);
+  fillRR(ctx, c.x + 3, c.y + 3, c.w - 6, c.h - 6, 3, null, hexA(c.trim, 0.35), 1);
+  drawCoverMotif(ctx, c);
+  // Label strip along the bottom edge.
+  fillRR(ctx, c.x + 2, c.y + c.h - 16, c.w - 4, 14, 3, 'rgba(9,8,7,0.66)', null);
+  ctx.font = fontStr(12, 700);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#fff3d6';
+  ctx.fillText(c.label, c.x + c.w / 2, c.y + c.h - 5);
 }
 
 function drawCase(ctx, state) {
-  const c = state.level.casePos;
-  const cs = state.player.caseState;
-  // Pedestal cushion.
-  fillRR(ctx, c.x - 34, c.y - 26, 68, 52, 8, '#3a2418', '#d9a441', 2);
-  if (cs === 'none') {
-    // Gold glow.
-    const g = ctx.createRadialGradient(c.x, c.y, 6, c.x, c.y, 62);
-    g.addColorStop(0, hexA(PALETTE.gold, 0.55));
-    g.addColorStop(1, hexA(PALETTE.gold, 0));
-    ctx.fillStyle = g;
+  if (state.player.caseState !== 'none') return;
+  const pos = state.level.casePos;
+  const R = state.level.caseRadius || 28;
+  ctx.fillStyle = 'rgba(255,210,74,0.16)';
+  ctx.beginPath(); ctx.arc(pos.x, pos.y, R + 5, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,210,74,0.85)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 4]);
+  ctx.beginPath(); ctx.arc(pos.x, pos.y, R + 2, 0, Math.PI * 2); ctx.stroke();
+  ctx.setLineDash([]);
+  // Case body
+  fillRR(ctx, pos.x - 21, pos.y - 10, 42, 30, 5, '#3a2410', null);
+  fillRR(ctx, pos.x - 19, pos.y - 12, 38, 28, 5, '#c99a4a', '#3a2410', 2);
+  fillRR(ctx, pos.x - 15, pos.y - 8, 30, 20, 3, '#8a5a1e', null);
+  ctx.fillStyle = '#ffd24a';
+  ctx.fillRect(pos.x - 5, pos.y - 12, 10, 28);
+  ctx.fillStyle = '#5ff2ff';
+  ctx.beginPath();
+  ctx.moveTo(pos.x, pos.y - 7);
+  ctx.lineTo(pos.x + 7, pos.y + 2);
+  ctx.lineTo(pos.x, pos.y + 11);
+  ctx.lineTo(pos.x - 7, pos.y + 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5; ctx.stroke();
+  // Handle
+  ctx.strokeStyle = '#3a2410'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(pos.x, pos.y - 12, 7, Math.PI, 0); ctx.stroke();
+  // Sparkles
+  ctx.strokeStyle = '#fff6d0'; ctx.lineWidth = 1.5;
+  for (const [sx, sy] of [[-23, -16], [23, -14], [22, 16]]) {
     ctx.beginPath();
-    ctx.arc(c.x, c.y, 62, 0, Math.PI * 2);
-    ctx.fill();
-    // The jewel case: 56x38 body with handle and lock.
-    fillRR(ctx, c.x - 28, c.y - 19, 56, 38, 7, '#c98a16', '#ffe9a0', 2);
-    fillRR(ctx, c.x - 22, c.y - 13, 44, 26, 5, PALETTE.gold, null);
-    ctx.strokeStyle = '#9a6a12';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(c.x, c.y - 19, 9, Math.PI, 0);
+    ctx.moveTo(pos.x + sx - 4, pos.y + sy); ctx.lineTo(pos.x + sx + 4, pos.y + sy);
+    ctx.moveTo(pos.x + sx, pos.y + sy - 4); ctx.lineTo(pos.x + sx, pos.y + sy + 4);
     ctx.stroke();
-    ctx.fillStyle = '#7a4a10';
-    ctx.beginPath();
-    ctx.arc(c.x, c.y, 5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ffe9a0';
-    ctx.beginPath();
-    ctx.arc(c.x, c.y, 2, 0, Math.PI * 2);
-    ctx.fill();
-    // $ tag above the case.
-    pill(ctx, '$1,710 CARRY', c.x - 52, c.y - 58, { fill: '#3a2a10', stroke: PALETTE.gold, color: PALETTE.gold, size: 12, w: 104, h: 22 });
-  } else {
-    // Empty cushion after the case has gone.
-    fillRR(ctx, c.x - 26, c.y - 16, 52, 32, 6, '#241710', '#7a5a2a', 1.5);
-    pill(ctx, cs === 'banked' ? 'BANKED $1,140' : 'CASE TAKEN', c.x - 52, c.y - 58, {
-      fill: '#10241a',
-      stroke: PALETTE.green,
-      color: PALETTE.green,
-      size: 12,
-      w: 104,
-      h: 22,
-    });
   }
+  const label = 'JEWEL CASE';
+  const w = Math.ceil(measure(ctx, label, 12, 800) + 16);
+  pill(ctx, label, pos.x - w / 2, pos.y - 34, {
+    size: 12, weight: 800, h: 18, w, fill: '#ffd24a', stroke: '#3a2410', color: '#2a1c04', lineWidth: 1.5,
+  });
 }
 
 function drawExit(ctx, state) {
   const r = state.level.exitRect;
-  const armed = state.player.caseState !== 'none';
-  // Glow halo.
-  const g = ctx.createRadialGradient(r.x + r.w / 2, r.y + r.h / 2, 10, r.x + r.w / 2, r.y + r.h / 2, 74);
-  g.addColorStop(0, hexA(PALETTE.exit, 0.42));
-  g.addColorStop(1, hexA(PALETTE.exit, 0));
-  ctx.fillStyle = g;
-  ctx.fillRect(r.x - 30, r.y - 24, r.w + 60, r.h + 48);
-  fillRR(ctx, r.x, r.y, r.w, r.h, 9, PALETTE.exit, '#b6ffd4', 3);
-  fillRR(ctx, r.x + 4, r.y + 4, r.w - 8, r.h - 8, 6, null, hexA(PALETTE.exitText, 0.35), 2);
-  text(ctx, 'EXIT', r.x + r.w / 2, r.y + 26, { size: 20, weight: 800, color: PALETTE.exitText, align: 'center' });
-  text(ctx, armed ? 'REAR DOOR · OPEN' : 'REAR DOOR', r.x + r.w / 2, r.y + 43, { size: 12, weight: 700, color: '#0a3a1c', align: 'center' });
-  // Arrow chevrons on the right edge.
-  ctx.fillStyle = PALETTE.exitText;
-  ctx.beginPath();
-  ctx.moveTo(r.x + r.w - 8, r.y + r.h / 2);
-  ctx.lineTo(r.x + r.w - 16, r.y + r.h / 2 - 6);
-  ctx.lineTo(r.x + r.w - 16, r.y + r.h / 2 + 6);
-  ctx.closePath();
-  ctx.fill();
+  fillRR(ctx, r.x - 5, r.y - 5, r.w + 10, r.h + 10, 11, 'rgba(28,242,176,0.24)', null);
+  fillRR(ctx, r.x, r.y, r.w, r.h, 8, PALETTE.exit, '#ffffff', 4);
+  fillRR(ctx, r.x + 5, r.y + 5, r.w - 10, r.h - 10, 5, null, PALETTE.exitDark, 2);
+  // Chevrons pointing through the door
+  ctx.strokeStyle = 'rgba(4,52,38,0.55)';
+  ctx.lineWidth = 4;
+  for (let i = 0; i < 3; i += 1) {
+    const cx = r.x + 22 + i * 12;
+    ctx.beginPath();
+    ctx.moveTo(cx, r.y + 18);
+    ctx.lineTo(cx + 8, r.y + 27);
+    ctx.lineTo(cx, r.y + 36);
+    ctx.stroke();
+  }
+  text(ctx, 'EXIT', r.x + r.w / 2, r.y + 82, { size: 26, weight: 900, color: PALETTE.exitText, align: 'center' });
+  text(ctx, 'REAR DOOR', r.x + r.w / 2, r.y + 102, { size: 12, weight: 800, color: '#063a2a', align: 'center' });
+  ctx.fillStyle = 'rgba(4,52,38,0.35)';
+  ctx.fillRect(r.x + 10, r.y + 112, r.w - 20, 8);
 }
 
-function drawCones(ctx, state) {
-  const covers = state.level.covers;
-  for (let i = 0; i < state.guards.length; i += 1) {
-    const g = state.guards[i];
+function drawCones(ctx, state, mini = false) {
+  const rays = mini ? 20 : 28;
+  for (const g of state.guards) {
     if (g.visionOff) continue;
-    const poly = conePolygon(g, covers, 24);
+    const poly = conePolygon(g, state.level.covers, state.level.walls, rays);
+    const red = g.seen || g.state === 'investigate' || g.displayState === 'investigate';
+    const fill = red ? 'rgba(255,42,42,0.36)' : 'rgba(255,176,32,0.30)';
+    const outline = red ? '#3a0a0a' : '#3a2408';
+    const edge = red ? '#ffe8e0' : '#fff6e0';
     ctx.beginPath();
     ctx.moveTo(poly[0][0], poly[0][1]);
-    for (let k = 1; k < poly.length; k += 1) ctx.lineTo(poly[k][0], poly[k][1]);
+    for (let i = 1; i < poly.length; i += 1) ctx.lineTo(poly[i][0], poly[i][1]);
     ctx.closePath();
-    ctx.fillStyle = PALETTE.cone;
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = mini ? 4.5 : 6;
+    ctx.stroke();
+    ctx.fillStyle = fill;
     ctx.fill();
-    ctx.strokeStyle = PALETTE.coneEdge;
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = edge;
+    ctx.lineWidth = mini ? 1.2 : 1.6;
     ctx.stroke();
   }
 }
 
-function drawNoisesAndCoins(ctx, state) {
-  for (let i = 0; i < state.noises.length; i += 1) {
-    const n = state.noises[i];
-    const t = Math.max(0, Math.min(1, n.dur / (n.kind === 'brake' ? 2.4 : 2.2)));
-    const r = n.radius * (1 - t * 0.55);
-    ctx.strokeStyle = hexA('#ffe08a', 0.35 + 0.5 * t);
-    ctx.lineWidth = 2;
+function drawRoute(ctx, route) {
+  if (!route || route.length < 2) return;
+  const trace = () => {
     ctx.beginPath();
-    ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(n.x, n.y, r * 0.6, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  for (let i = 0; i < state.coins.length; i += 1) {
-    const c = state.coins[i];
-    ctx.fillStyle = PALETTE.gold;
-    ctx.beginPath();
-    ctx.arc(c.x, c.y, 6, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#7a4a10';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    text(ctx, '$', c.x, c.y + 4, { size: 12, weight: 800, color: '#5a3408', align: 'center' });
-  }
-}
-
-function stateLabel(g) {
-  const left = Math.max(0, g.stateLeft);
-  switch (g.displayState) {
-    case 'doze':
-      return `DOZING ${secs(left)}`;
-    case 'waking':
-      return `WAKING ${secs(left)}`;
-    case 'away':
-      return `LOOKING AWAY ${secs(left)}`;
-    case 'turning':
-      return `TURNING ${secs(left)}`;
-    case 'pause':
-      return `PAUSED ${secs(left)}`;
-    case 'distract':
-      return `DISTRACTED ${secs(left)}`;
-    case 'investigate':
-      return `STARING ${secs(left)}`;
-    case 'losing':
-      return `LOSING INTEREST ${secs(left)}`;
-    default:
-      return 'PATROL';
-  }
-}
-
-function drawGuardBody(ctx, g) {
-  const st = GUARD_STYLE[g.id] || GUARD_STYLE.mara;
-  const shape = st.shape;
-  const r = shape === 'broad' ? 13 : shape === 'tall' ? 12 : shape === 'hunched' ? 12 : 11;
-  const fx = Math.cos(g.facing);
-  const fy = Math.sin(g.facing);
-  // Shadow.
-  ctx.fillStyle = 'rgba(0,0,0,0.4)';
-  ctx.beginPath();
-  ctx.ellipse(g.x + 2, g.y + r * 0.8, r * 1.05, r * 0.55, 0, 0, Math.PI * 2);
-  ctx.fill();
-  // Coat body.
-  ctx.fillStyle = st.coat;
-  ctx.beginPath();
-  if (shape === 'broad') ctx.ellipse(g.x, g.y, r * 1.18, r * 0.95, 0, 0, Math.PI * 2);
-  else if (shape === 'tall') ctx.ellipse(g.x, g.y, r * 0.86, r * 1.12, 0, 0, Math.PI * 2);
-  else if (shape === 'hunched') ctx.ellipse(g.x - fx * 2, g.y - fy * 2, r * 1.08, r * 0.86, g.facing, 0, Math.PI * 2);
-  else ctx.ellipse(g.x, g.y, r * 0.8, r * 1.02, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = st.trim;
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  // Belt / buttons.
-  ctx.fillStyle = st.trim;
-  ctx.fillRect(g.x - r * 0.55, g.y + r * 0.28, r * 1.1, 2.5);
-  // Head, pushed toward the facing direction.
-  const hx = g.x + fx * r * 0.42;
-  const hy = g.y + fy * r * 0.42;
-  ctx.fillStyle = st.skin;
-  ctx.beginPath();
-  ctx.arc(hx, hy, r * 0.46, 0, Math.PI * 2);
-  ctx.fill();
-  // Hat per silhouette.
-  ctx.fillStyle = '#14182b';
-  if (g.id === 'mara') {
-    // Tall conductor hat with gold band.
-    ctx.fillRect(hx - 6, hy - 10, 12, 7);
-    ctx.fillRect(hx - 8, hy - 4, 16, 3);
-    ctx.fillStyle = st.trim;
-    ctx.fillRect(hx - 6, hy - 5, 12, 2);
-  } else if (g.id === 'ivo') {
-    // Broad peaked cap.
-    ctx.beginPath();
-    ctx.ellipse(hx, hy - 4, 9, 4.5, 0, Math.PI, 0);
-    ctx.fill();
-    ctx.fillRect(hx - 2 + fx * 6, hy - 4, 8, 2.5);
-  } else if (g.id === 'petr') {
-    // Flat cap and a lantern hand.
-    ctx.beginPath();
-    ctx.ellipse(hx - fx * 1, hy - 4, 8, 4, 0, 0, Math.PI * 2);
-    ctx.fill();
-    const lx = g.x + fx * 16;
-    const ly = g.y + fy * 16;
-    ctx.fillStyle = '#ffd24a';
-    ctx.beginPath();
-    ctx.arc(lx, ly, 4.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#7a4a10';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-  } else {
-    // Sana: pillbox hat with a gold stripe.
-    ctx.fillRect(hx - 5, hy - 9, 10, 5);
-    ctx.fillStyle = st.trim;
-    ctx.fillRect(hx - 5, hy - 5, 10, 2);
-  }
-  // Facing visor wedge so the cone direction reads even without the cone.
-  ctx.fillStyle = '#fff4d8';
-  ctx.beginPath();
-  ctx.arc(g.x + fx * (r + 3), g.y + fy * (r + 3), 2.2, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-function drawGuards(ctx, state) {
-  for (let i = 0; i < state.guards.length; i += 1) {
-    const g = state.guards[i];
-    // Suspicion ring around the guard.
-    if (g.suspicion > 0.5) {
-      const frac = Math.min(1, g.suspicion / 100);
-      ctx.strokeStyle = frac >= 0.8 ? PALETTE.red : frac >= 0.55 ? PALETTE.amber : '#ffd24a';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(g.x, g.y, 19, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
-      ctx.stroke();
-    }
-    drawGuardBody(ctx, g);
-    // State pill above the guard.
-    const pct = g.displayPct > 0 ? ` ?${g.displayPct}%` : '';
-    const label = `${g.name} ${stateLabel(g)}${pct}`;
-    const lw = Math.ceil(measure(ctx, label, 12, 700) + 14);
-    let lx = g.x - lw / 2;
-    lx = Math.max(FLOOR.x + 4, Math.min(FLOOR.x + FLOOR.w - lw - 4, lx));
-    let ly = g.y - 46;
-    if (ly < FLOOR.y + 34) ly = g.y + 24;
-    const hot = g.suspicion >= 55;
-    const off = g.visionOff || g.displayState === 'losing';
-    pill(ctx, label, lx, ly, {
-      fill: hot ? '#4a1016' : off ? '#2a2a12' : '#101426',
-      stroke: hot ? PALETTE.red : off ? PALETTE.amber : PALETTE.cardLine,
-      color: hot ? '#ffd9d9' : off ? '#ffe2a8' : PALETTE.text,
-      size: 12,
-      h: 22,
-      w: lw,
-    });
-    // A dozing or looking-away conductor gets a small "no cone" marker under the pill.
-    if (g.displayState === 'doze' || g.displayState === 'away') {
-      text(ctx, g.displayState === 'doze' ? 'z z' : '· · ·', g.x + 18, g.y - 10, { size: 12, weight: 800, color: '#ffe2a8', align: 'left' });
-    }
-  }
-}
-
-function drawPlayer(ctx, state) {
-  const p = state.player;
-  const r = PLAYER.radius;
-  // Shadow.
-  ctx.fillStyle = 'rgba(0,0,0,0.45)';
-  ctx.beginPath();
-  ctx.ellipse(p.x + 2, p.y + 8, r, r * 0.55, 0, 0, Math.PI * 2);
-  ctx.fill();
-  // Teal scarf trailing behind the facing direction.
-  const bx = -Math.cos(p.facing);
-  const by = -Math.sin(p.facing);
-  ctx.strokeStyle = PALETTE.scarf;
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(p.x + bx * 6, p.y + by * 6);
-  const wob = Math.sin(state.time * 9 + p.stepPhase) * 4;
-  ctx.quadraticCurveTo(p.x + bx * 14 - by * wob, p.y + by * 14 + bx * wob, p.x + bx * 20 - by * wob * 0.4, p.y + by * 20 + bx * wob * 0.4);
-  ctx.stroke();
-  // Body.
-  ctx.fillStyle = PALETTE.player;
-  ctx.beginPath();
-  ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = PALETTE.playerDark;
-  ctx.lineWidth = 2.5;
-  ctx.stroke();
-  // Hood.
-  ctx.fillStyle = '#e0a35a';
-  ctx.beginPath();
-  ctx.arc(p.x - Math.cos(p.facing) * 2, p.y - Math.sin(p.facing) * 2, r * 0.62, 0, Math.PI * 2);
-  ctx.fill();
-  // Eyes toward facing.
-  ctx.fillStyle = PALETTE.playerDark;
-  const ex = Math.cos(p.facing) * 5;
-  const ey = Math.sin(p.facing) * 5;
-  const px = -Math.sin(p.facing) * 3;
-  const py = Math.cos(p.facing) * 3;
-  ctx.beginPath();
-  ctx.arc(p.x + ex + px, p.y + ey + py, 1.8, 0, Math.PI * 2);
-  ctx.arc(p.x + ex - px, p.y + ey - py, 1.8, 0, Math.PI * 2);
-  ctx.fill();
-  // Carried case.
-  if (p.caseState === 'carried') {
-    fillRR(ctx, p.x + bx * 12 - 9, p.y + by * 12 - 7, 18, 14, 3, PALETTE.gold, '#ffe9a0', 1.5);
-    text(ctx, '$', p.x + bx * 12, p.y + by * 12 + 3.5, { size: 12, weight: 800, color: '#5a3408', align: 'center' });
-  }
-  // Dash streaks.
-  if (p.dashLeft > 0) {
-    ctx.strokeStyle = hexA(PALETTE.scarf, 0.8);
-    ctx.lineWidth = 2;
-    for (let k = -1; k <= 1; k += 1) {
-      ctx.beginPath();
-      ctx.moveTo(p.x + bx * 12 - by * k * 6, p.y + by * 12 + bx * k * 6);
-      ctx.lineTo(p.x + bx * 26 - by * k * 6, p.y + by * 26 + bx * k * 6);
-      ctx.stroke();
-    }
-  }
-  // Wait pill.
-  if (p.waitLeft > 0) {
-    const label = `WAIT ${secs(p.waitLeft)} · -$${44}`;
-    const lw = Math.ceil(measure(ctx, label, 12, 700) + 14);
-    pill(ctx, label, p.x - lw / 2, p.y - 44, { fill: '#1a2038', stroke: PALETTE.teal, color: '#c8fffb', size: 12, h: 22, w: lw });
-  }
-  // Interact prompt when near the case.
-  if (p.caseState === 'none' && state.canBank) {
-    pill(ctx, 'E BANK $1,140  ·  C CARRY $1,710', p.x - 104, p.y + 18, { fill: '#2a2010', stroke: PALETTE.gold, color: '#ffe9a0', size: 12, h: 22, w: 208 });
-  }
-}
-
-function drawGhost(ctx, state, ghost) {
-  if (!ghost || ghost.length < 2) return;
-  const covers = state.level.covers;
-  const cones = [];
-  for (let i = 0; i < state.guards.length; i += 1) {
-    const g = state.guards[i];
-    if (!g.visionOff) cones.push(conePolygon(g, covers, 20));
-  }
-  const cs = state.level.casePos;
-  const er = state.level.exitRect;
-  const caseLive = state.player.caseState === 'none';
-  const safeAt = (x, y) => {
-    if (x < FLOOR.x + 4 || x > FLOOR.x + FLOOR.w - 4 || y < FLOOR.y + 4 || y > FLOOR.y + FLOOR.h - 4) return false;
-    for (let i = 0; i < state.guards.length; i += 1) {
-      const g = state.guards[i];
-      if (Math.hypot(g.x - x, g.y - y) < 30) return false;
-    }
-    for (let i = 0; i < cones.length; i += 1) {
-      if (inPoly(x, y, cones[i])) return false;
-    }
-    if (caseLive && Math.hypot(cs.x - x, cs.y - y) < 48) return false;
-    if (x > er.x - 10 && x < er.x + er.w + 10 && y > er.y - 10 && y < er.y + er.h + 10) return false;
-    return true;
+    ctx.moveTo(route[0].x, route[0].y);
+    for (let i = 1; i < route.length; i += 1) ctx.lineTo(route[i].x, route[i].y);
   };
   ctx.save();
-  ctx.strokeStyle = 'rgba(244,239,226,0.85)';
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgba(16,11,4,0.88)';
+  ctx.lineWidth = 13;
+  trace();
+  ctx.stroke();
+  ctx.strokeStyle = '#ffd24a';
+  ctx.lineWidth = 7.5;
+  trace();
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,246,208,0.55)';
   ctx.lineWidth = 2;
-  ctx.setLineDash([7, 7]);
-  ctx.beginPath();
-  let pen = false;
-  for (let s = 0; s < ghost.length - 1; s += 1) {
-    const a = ghost[s];
-    const b = ghost[s + 1];
-    const len = Math.hypot(b.x - a.x, b.y - a.y);
-    const steps = Math.max(1, Math.ceil(len / 7));
-    for (let k = 0; k <= steps; k += 1) {
-      const t = k / steps;
-      const x = a.x + (b.x - a.x) * t;
-      const y = a.y + (b.y - a.y) * t;
-      if (safeAt(x, y)) {
-        if (!pen) {
-          ctx.moveTo(x, y);
-          pen = true;
-        } else {
-          ctx.lineTo(x, y);
-        }
-      } else {
-        pen = false;
-      }
+  trace();
+  ctx.stroke();
+
+  // Chevrons along the shaft.
+  let carry = 24;
+  let segIdx = 0;
+  let segLen = Math.hypot(route[1].x - route[0].x, route[1].y - route[0].y);
+  for (let d = 24; d < 1e6; d += 38) {
+    while (segIdx < route.length - 2 && d > carry + segLen) {
+      carry += segLen;
+      segIdx += 1;
+      segLen = Math.hypot(route[segIdx + 1].x - route[segIdx].x, route[segIdx + 1].y - route[segIdx].y);
     }
+    const remain = d - carry;
+    if (segIdx >= route.length - 1 || remain > segLen) break;
+    const a = route[segIdx];
+    const b = route[segIdx + 1];
+    const ux = (b.x - a.x) / (segLen || 1);
+    const uy = (b.y - a.y) / (segLen || 1);
+    const px = a.x + ux * remain;
+    const py = a.y + uy * remain;
+    // Skip chevrons too close to the arrowhead.
+    const tail = route[route.length - 1];
+    if (Math.hypot(tail.x - px, tail.y - py) < 24) continue;
+    ctx.strokeStyle = '#2a1c04';
+    ctx.lineWidth = 3.6;
+    ctx.beginPath();
+    ctx.moveTo(px - ux * 6 - uy * 6, py - uy * 6 + ux * 6);
+    ctx.lineTo(px + ux * 4, py + uy * 4);
+    ctx.lineTo(px - ux * 6 + uy * 6, py - uy * 6 - ux * 6);
+    ctx.stroke();
   }
+
+  // Arrowhead
+  const tail = route[route.length - 1];
+  const prev = route[route.length - 2];
+  const ang = Math.atan2(tail.y - prev.y, tail.x - prev.x);
+  ctx.translate(tail.x, tail.y);
+  ctx.rotate(ang);
+  const head = () => {
+    ctx.beginPath();
+    ctx.moveTo(8, 0);
+    ctx.lineTo(-16, -13);
+    ctx.lineTo(-10, 0);
+    ctx.lineTo(-16, 13);
+    ctx.closePath();
+  };
+  ctx.strokeStyle = 'rgba(16,11,4,0.92)';
+  ctx.lineWidth = 8;
+  ctx.lineJoin = 'round';
+  head();
+  ctx.stroke();
+  ctx.fillStyle = '#ffd24a';
+  head();
+  ctx.fill();
+  ctx.strokeStyle = '#fff6d0';
+  ctx.lineWidth = 1.6;
   ctx.stroke();
   ctx.restore();
+
+  // Start dot
+  ctx.fillStyle = 'rgba(16,11,4,0.9)';
+  ctx.beginPath(); ctx.arc(route[0].x, route[0].y, 7.5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ffd24a';
+  ctx.beginPath(); ctx.arc(route[0].x, route[0].y, 4.5, 0, Math.PI * 2); ctx.fill();
+}
+
+function guardStateInfo(g) {
+  const s = g.displayState || g.state;
+  switch (s) {
+    case 'doze': return { label: 'DOZING', color: PALETTE.amber };
+    case 'waking': return { label: 'WAKING', color: PALETTE.amber };
+    case 'away': return { label: 'AWAY', color: PALETTE.amber };
+    case 'turning': return { label: 'TURNING', color: PALETTE.amber };
+    case 'turn': return { label: 'TURNING', color: PALETTE.amber };
+    case 'pause': return { label: 'PAUSED', color: PALETTE.amber };
+    case 'investigate': return { label: 'STARING', color: PALETTE.red };
+    case 'losing': return { label: 'LOSING', color: PALETTE.green };
+    case 'distract': return { label: 'DISTRACTED', color: PALETTE.teal };
+    default: return { label: 'PATROL', color: PALETTE.muted };
+  }
+}
+
+function pctColor(pct) {
+  if (pct >= 70) return '#ff6b5e';
+  if (pct >= 35) return '#ffb347';
+  if (pct > 0) return '#ffe08a';
+  return PALETTE.muted;
+}
+
+function drawGuardFigure(ctx, g) {
+  const st = GUARD_STYLE[g.id];
+  const H = GUARD_HEIGHT[st.shape] || 40;
+  const feetY = g.y + 5;
+  const topY = feetY - H;
+  const cx = g.x;
+  const fx = Math.cos(g.facing);
+  const fy = Math.sin(g.facing);
+  const broad = st.shape === 'broad';
+  const slim = st.shape === 'slim';
+  const hunched = st.shape === 'hunched';
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.40)';
+  ctx.beginPath();
+  ctx.ellipse(cx, feetY, 14, 5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Facing chevron on the floor
+  ctx.save();
+  ctx.translate(cx + fx * 21, feetY - 2 + fy * 10);
+  ctx.rotate(g.facing);
+  ctx.fillStyle = '#0c0a14';
+  ctx.beginPath(); ctx.moveTo(8, 0); ctx.lineTo(-4, -6.5); ctx.lineTo(-4, 6.5); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = st.trim;
+  ctx.beginPath(); ctx.moveTo(5, 0); ctx.lineTo(-2.5, -3.8); ctx.lineTo(-2.5, 3.8); ctx.closePath(); ctx.fill();
+  ctx.restore();
+
+  const bw = broad ? 28 : slim ? 18 : 22;
+  const bx = cx - bw / 2;
+  const bodyTop = topY + 15;
+  const bodyH = feetY - 11 - bodyTop;
+
+  // Legs
+  fillRR(ctx, cx - 8, feetY - 12, 6, 12, 2, st.coatDark, '#0c0a14', 2);
+  fillRR(ctx, cx + 2, feetY - 12, 6, 12, 2, st.coatDark, '#0c0a14', 2);
+  // Coat
+  fillRR(ctx, bx, bodyTop, bw, bodyH, 6, st.coat, '#0c0a14', 2.2);
+  ctx.fillStyle = 'rgba(255,255,255,0.12)';
+  ctx.fillRect(bx + 2, bodyTop + 3, 3, bodyH - 7);
+  ctx.fillStyle = st.trim;
+  ctx.fillRect(bx + 2, bodyTop + bodyH * 0.52, bw - 4, 2.5);
+  ctx.beginPath(); ctx.arc(cx, bodyTop + 6, 1.6, 0, Math.PI * 2); ctx.fill();
+  // Arms
+  fillRR(ctx, bx - 5, bodyTop + 3, 5, 14, 2.5, st.coatDark, '#0c0a14', 1.8);
+  fillRR(ctx, bx + bw, bodyTop + 3, 5, 14, 2.5, st.coatDark, '#0c0a14', 1.8);
+  // Head
+  const headX = cx + (hunched ? fx * 3 : 0);
+  const headY = topY + 7 + (hunched ? 1 : 0);
+  ctx.fillStyle = '#0c0a14';
+  ctx.beginPath(); ctx.arc(headX, headY, 8.2, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = st.skin;
+  ctx.beginPath(); ctx.arc(headX, headY, 6.2, 0, Math.PI * 2); ctx.fill();
+  // Cap
+  fillRR(ctx, headX - 7.5, headY - 9, 15, 7, 3, st.coatDark, '#0c0a14', 1.8);
+  fillRR(ctx, headX - 8.5, headY - 4.5, 17, 2.6, 1.3, st.coatDark, '#0c0a14', 1.2);
+  ctx.fillStyle = st.trim;
+  ctx.fillRect(headX - 6, headY - 5.8, 12, 1.6);
+  ctx.beginPath(); ctx.arc(headX, headY - 6.6, 1.7, 0, Math.PI * 2); ctx.fill();
+
+  // State marks
+  if (g.visionOff && g.state === 'doze') {
+    ctx.font = fontStr(12, 900);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#0c0a14';
+    ctx.fillStyle = '#dfe3ff';
+    ctx.strokeText('z', headX + 11, headY - 6);
+    ctx.fillText('z', headX + 11, headY - 6);
+    ctx.strokeText('Z', headX + 18, headY - 16);
+    ctx.fillText('Z', headX + 18, headY - 16);
+  }
+  if (g.state === 'investigate') {
+    ctx.fillStyle = '#2a0606';
+    ctx.beginPath(); ctx.arc(headX + 15, headY + 10, 9, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ff3b3b';
+    ctx.beginPath(); ctx.arc(headX + 15, headY + 10, 7.5, 0, Math.PI * 2); ctx.fill();
+    text(ctx, '!', headX + 15, headY + 10.8, { size: 14, weight: 900, color: '#ffffff', align: 'center', baseline: 'middle' });
+  }
+}
+
+function guardChipRect(g) {
+  const w = 124;
+  const h = 36;
+  const H = GUARD_HEIGHT[GUARD_STYLE[g.id].shape] || 40;
+  let x;
+  let y;
+  if (g.id === 'mara') {
+    x = g.x - w - 20;
+    y = g.y - h / 2;
+  } else if (g.id === 'ivo') {
+    x = g.x + 20;
+    y = g.y - H - 2;
+  } else {
+    x = g.x - w / 2;
+    y = g.y + 16;
+  }
+  x = clamp(x, 12, 860 - w);
+  y = clamp(y, 38, 480 - h);
+  return { x, y, w, h };
+}
+
+function drawGuardChip(ctx, g) {
+  const info = guardStateInfo(g);
+  const r = guardChipRect(g);
+  const H = GUARD_HEIGHT[GUARD_STYLE[g.id].shape] || 40;
+  const nx = clamp(g.x, r.x, r.x + r.w);
+  const ny = clamp(g.y, r.y, r.y + r.h);
+  strokeLine(ctx, nx, ny, g.x, g.y - H * 0.45, 'rgba(8,10,20,0.85)', 3.5);
+  strokeLine(ctx, nx, ny, g.x, g.y - H * 0.45, info.color, 1.6);
+  fillRR(ctx, r.x, r.y, r.w, r.h, 6, 'rgba(10,12,24,0.95)', info.color, 2);
+  text(ctx, `${g.name} · ${info.label}`, r.x + 8, r.y + 15, { size: 13, weight: 800, color: info.color });
+  const pct = g.displayPct ?? Math.round(g.suspicion || 0);
+  text(ctx, `${pct}%`, r.x + 8, r.y + 30, { size: 13, weight: 800, mono: true, color: pctColor(pct) });
+  text(ctx, secs(g.displayLeft ?? g.stateLeft ?? 0), r.x + r.w - 8, r.y + 30, { size: 13, weight: 800, mono: true, color: '#f4efe2', align: 'right' });
+}
+
+function outRR(ctx, x, y, w, h, r, fill, lw = 2.8, outline = PALETTE.playerOutline) {
+  fillRR(ctx, x - lw, y - lw, w + lw * 2, h + lw * 2, r + lw, outline, null);
+  fillRR(ctx, x, y, w, h, r, fill, null);
+}
+
+function outCircle(ctx, x, y, r, fill, lw = 2.8, outline = PALETTE.playerOutline) {
+  ctx.fillStyle = outline;
+  ctx.beginPath(); ctx.arc(x, y, r + lw, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = fill;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+}
+
+function limb(ctx, pts, color, width, lw = 2.8, outline = PALETTE.playerOutline) {
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i += 1) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = width + lw * 2;
+  ctx.stroke();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawThief(ctx, state) {
+  const p = state.player;
+  const cov = playerCoverState(state);
+  const caught = state.status === 'caught';
+  const escaped = state.status === 'escaped';
+  const H = 46;
+  const feetY = p.y + 7;
+  const topY = feetY - H;
+  const fx = Math.cos(p.facing);
+  const lean = fx * 3;
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.42)';
+  ctx.beginPath();
+  ctx.ellipse(p.x, feetY, 16, 5.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Cover ring
+  const ring = caught ? PALETTE.red : escaped ? PALETTE.green : cov.inCover ? PALETTE.green : '#ff6b5e';
+  ctx.strokeStyle = 'rgba(8,10,20,0.78)';
+  ctx.lineWidth = 6.5;
+  ctx.beginPath(); ctx.ellipse(p.x, feetY, 19, 8, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = ring;
+  ctx.lineWidth = 3.2;
+  ctx.beginPath(); ctx.ellipse(p.x, feetY, 19, 8, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = hexA(ring, 0.16);
+  ctx.beginPath(); ctx.ellipse(p.x, feetY, 18, 7.5, 0, 0, Math.PI * 2); ctx.fill();
+
+  // Mid-slip legs
+  limb(ctx, [[p.x - 3, feetY - 17], [p.x - 9, feetY - 8], [p.x - 15, feetY - 1]], '#1b2238', 5.5);
+  limb(ctx, [[p.x + 3, feetY - 17], [p.x + 8, feetY - 8], [p.x + 13, feetY - 2]], '#1b2238', 5.5);
+  // Back arm
+  limb(ctx, [[p.x - 8 + lean * 0.5, topY + 19], [p.x - 16, topY + 27], [p.x - 19, topY + 34]], '#2a3358', 5);
+  // Torso
+  outRR(ctx, p.x - 10 + lean * 0.5, topY + 14, 20, 22, 7, '#2f3a66');
+  ctx.fillStyle = PALETTE.gold;
+  ctx.fillRect(p.x - 8 + lean * 0.5, topY + 29, 16, 3);
+  ctx.fillStyle = '#4a5a9a';
+  ctx.beginPath();
+  ctx.moveTo(p.x - 4 + lean, topY + 14);
+  ctx.lineTo(p.x + 4 + lean, topY + 14);
+  ctx.lineTo(p.x + lean, topY + 20);
+  ctx.closePath();
+  ctx.fill();
+  // Scarf tails
+  limb(ctx, [[p.x - 5 + lean, topY + 13], [p.x - 15, topY + 11], [p.x - 24, topY + 16]], PALETTE.scarf, 4.5);
+  limb(ctx, [[p.x - 5 + lean, topY + 14], [p.x - 14, topY + 17], [p.x - 21, topY + 23]], '#19b8aa', 3.5);
+  // Reaching arm
+  limb(ctx, [[p.x + 8 + lean * 0.5, topY + 19], [p.x + 15 + lean, topY + 25], [p.x + 20 + lean, topY + 22]], '#2f3a66', 5.5);
+  // Carried case
+  if (p.caseState === 'carried') {
+    const hx = p.x + 20 + lean;
+    const hy = topY + 21;
+    fillRR(ctx, hx - 3, hy - 2, 18, 15, 3, PALETTE.playerOutline, null);
+    fillRR(ctx, hx, hy + 1, 12, 9, 2, PALETTE.gold, '#2a1c04', 1.5);
+    ctx.fillStyle = '#5ff2ff';
+    ctx.beginPath(); ctx.arc(hx + 6, hy + 5.5, 1.8, 0, Math.PI * 2); ctx.fill();
+  }
+  // Head
+  const hx = p.x + lean * 1.3;
+  const hy = topY + 7;
+  outCircle(ctx, hx, hy, 7.2, PALETTE.player);
+  // Beanie
+  ctx.beginPath(); ctx.arc(hx, hy - 1, 8.2, Math.PI, 0); ctx.closePath();
+  ctx.fillStyle = PALETTE.playerOutline; ctx.fill();
+  ctx.beginPath(); ctx.arc(hx, hy - 1, 5.6, Math.PI, 0); ctx.closePath();
+  ctx.fillStyle = '#2a3358'; ctx.fill();
+  // Mask band + eyes
+  fillRR(ctx, hx - 6.5, hy - 2, 13, 4.2, 2, '#141826', null);
+  ctx.fillStyle = '#bff8ff';
+  ctx.beginPath();
+  ctx.arc(hx - 2.4, hy + 0.1, 1.15, 0, Math.PI * 2);
+  ctx.arc(hx + 2.4, hy + 0.1, 1.15, 0, Math.PI * 2);
+  ctx.fill();
+  // Scarf neck
+  outRR(ctx, hx - 8, hy + 5, 16, 5, 2.5, PALETTE.scarf, 2.4);
+
+  // Status pill
+  const label = caught ? 'YOU · CAUGHT' : escaped ? 'YOU · ESCAPED' : cov.inCover ? 'YOU · IN COVER' : 'YOU · EXPOSED';
+  const col = caught ? PALETTE.red : escaped ? PALETTE.green : cov.inCover ? PALETTE.green : '#ff6b5e';
+  const pw = Math.ceil(measure(ctx, label, 13, 800) + 20);
+  let px;
+  let py;
+  if (caught) {
+    px = p.x - pw / 2;
+    py = feetY - H - 32;
+  } else if (p.x > 600) {
+    px = p.x - pw - 20;
+    py = p.y - 12;
+  } else {
+    px = p.x + 20;
+    py = p.y - 12;
+  }
+  px = clamp(px, 12, 860 - pw);
+  py = clamp(py, 38, 480 - 24);
+  strokeLine(ctx, clamp(p.x, px, px + pw), clamp(p.y, py, py + 24), p.x, p.y, 'rgba(8,10,20,0.85)', 3);
+  fillRR(ctx, px, py, pw, 24, 6, 'rgba(10,12,24,0.95)', col, 2);
+  text(ctx, label, px + pw / 2, py + 12.5, { size: 13, weight: 800, color: col, align: 'center', baseline: 'middle' });
 }
 
 export function drawPlayfield(ctx, state, opts = {}) {
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(0, 48, 736, 452);
-  ctx.clip();
-  drawWalls(ctx, state);
-  drawFloor(ctx, state);
+  const mini = opts.mini === true;
+  ctx.fillStyle = '#0c1022';
+  ctx.fillRect(BOARD.x, BOARD.y, BOARD.w, BOARD.h);
+  drawFloor(ctx);
   drawBand(ctx, state);
-  for (let i = 0; i < state.level.covers.length; i += 1) drawCover(ctx, state.level.covers[i]);
-  // Re-stroke the band edges over the covers so the safe strip stays readable.
-  const clock = state.clock;
-  const bx = Math.max(FLOOR.x, clock.x);
-  const bx2 = Math.min(FLOOR.x + FLOOR.w, clock.x2);
-  ctx.fillStyle = hexA(PALETTE.bandEdge, 0.55);
-  ctx.fillRect(bx - 1, FLOOR.y, 2, FLOOR.h);
-  ctx.fillRect(bx2 - 1, FLOOR.y, 2, FLOOR.h);
-  drawExit(ctx, state);
-  drawCase(ctx, state);
-  drawCones(ctx, state);
-  drawNoisesAndCoins(ctx, state);
-  if (opts.ghost) drawGhost(ctx, state, opts.ghost);
-  drawGuards(ctx, state);
-  drawPlayer(ctx, state);
+  drawDoors(ctx);
+  drawWalls(ctx);
+  for (const c of state.level.covers) drawCover(ctx, c);
+  const bandLabel = bandLabelRect(ctx, state);
+  if (!mini) drawRoomLabels(ctx, bandLabel);
   drawBandLabel(ctx, state);
-  ctx.restore();
+  drawCase(ctx, state);
+  drawCones(ctx, state, mini);
+  drawExit(ctx, state);
+  const gate = state.level.exitRect;
+  const exitMark = { x: gate.x - 10, y: gate.y + gate.h / 2 };
+  const route = state.status !== 'play'
+    ? []
+    : opts.ghost !== undefined && opts.ghost !== null
+      ? opts.ghost
+      : findRoute(state.level, state.player, exitMark);
+  if (opts.showRoute !== false) drawRoute(ctx, route);
+  for (const g of state.guards) drawGuardFigure(ctx, g);
+  if (!mini) for (const g of state.guards) drawGuardChip(ctx, g);
+  drawThief(ctx, state);
+  ctx.strokeStyle = '#232a45';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(BOARD.x + 1, BOARD.y + 1, BOARD.w - 2, BOARD.h - 2);
 }
+
+export { GUARD_HEIGHT };

@@ -17,8 +17,8 @@ const MAX_BYTES = 258000;
 const SHOTS = [
   ['cover', '1-cover.jpg'],
   ['recovery', '2-recovery.jpg'],
-  ['almanac', '3-almanac.jpg'],
-  ['grade', '4-grade.jpg'],
+  ['alarm', '3-alarm.jpg'],
+  ['title', '4-title.jpg'],
 ];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

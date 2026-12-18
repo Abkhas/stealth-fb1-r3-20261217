@@ -1,9 +1,15 @@
-// Full-sheet screens: title / how-to, the almanac (count tiles, night-clock schedule strip, four
-// conductor portraits, the 384-cell level grid), the grade ledger and the pause card.
-import { LAYOUT, PALETTE, PRICES, GUARD, GRADE, MEDALS, CLOCK } from './config.js';
-import { card, fillRR, rr, text, measure, wrapText, pill, money, secs, hexA } from './render-core.js';
-import { drawGuardPortrait } from './render-rail.js';
+// Full-sheet screens: title campaign card, how-to, the patrol almanac (live preview, guard
+// memory forecast, patrol cards, 48x8 route map), the grade ledger and the pause card.
+import {
+  LAYOUT, PALETTE, PRICES, GUARD, GRADE, MEDALS, CLOCK,
+} from './config.js';
+import {
+  card, fillRR, rr, text, measure, wrapText, pill, money, secs, hexA, fontStr,
+} from './render-core.js';
+import { drawGuardPortrait, guardRailState } from './render-rail.js';
 import { drawPlayfield } from './render-playfield.js';
+import { guardMemoryForecast } from './forecast.js';
+import { playerCoverState } from './player.js';
 import {
   LEVEL_COUNT,
   MEDAL_COUNT,
@@ -15,8 +21,6 @@ import {
 } from './campaign.js';
 import { countCleared, countMedals } from './save.js';
 import { medalCount } from './scoring.js';
-
-// ---- shared small helpers -------------------------------------------------------------------
 
 function para(ctx, str, x, y, w, opts = {}) {
   const size = opts.size || 12;
@@ -31,113 +35,137 @@ function para(ctx, str, x, y, w, opts = {}) {
   return cy;
 }
 
-function keyRow(ctx, key, label, x, y, w, opts = {}) {
+function keyRow(ctx, key, label, x, y, opts = {}) {
   const kw = Math.ceil(measure(ctx, key, 12, 800) + 12);
   fillRR(ctx, x, y - 13, kw, 19, 4, opts.hot ? PALETTE.gold : '#2c3354', opts.hot ? '#ffe9a0' : '#46538a', 1);
-  text(ctx, key, x + kw / 2, y + 1, { size: 12, weight: 800, color: opts.hot ? '#2a1c04' : PALETTE.text, align: 'center' });
-  text(ctx, label, x + kw + 8, y + 1, { size: 12, weight: 600, color: opts.color || PALETTE.text });
+  text(ctx, key, x + kw / 2, y - 2, {
+    size: 12, weight: 800, color: opts.hot ? '#2a1c04' : PALETTE.text, align: 'center', baseline: 'middle',
+  });
+  text(ctx, label, x + kw + 8, y, { size: 12, weight: 600, color: opts.color || PALETTE.text });
   return kw + 8 + measure(ctx, label, 12, 600);
 }
 
-// ---- title / how-to -------------------------------------------------------------------------
+// ---- title campaign card --------------------------------------------------------------------
 
 export function drawTitle(ctx, view) {
   ctx.fillStyle = PALETTE.backdrop;
   ctx.fillRect(0, 0, 1024, 640);
-  if (view.demoState) {
-    ctx.save();
-    ctx.globalAlpha = 0.34;
-    drawPlayfield(ctx, view.demoState);
-    ctx.restore();
-  }
-  ctx.fillStyle = 'rgba(11,13,24,0.74)';
+  const g = ctx.createRadialGradient(512, 240, 40, 512, 240, 620);
+  g.addColorStop(0, 'rgba(62,56,138,0.46)');
+  g.addColorStop(0.55, 'rgba(28,30,74,0.22)');
+  g.addColorStop(1, 'rgba(11,13,24,0)');
+  ctx.fillStyle = g;
   ctx.fillRect(0, 0, 1024, 640);
-
-  text(ctx, 'THE NIGHT TRAIN', 48, 112, { size: 50, weight: 800, color: PALETTE.gold });
-  text(ctx, `A top-down stealth heist across ${CARRIAGE_COUNT} night carriages · ${LEVEL_COUNT} stops · ${MEDAL_COUNT.toLocaleString('en-US')} medals`, 50, 142, {
-    size: 15,
-    weight: 600,
-    color: PALETTE.text,
+  text(ctx, `A STEALTH HEIST ACROSS ${CARRIAGE_COUNT} NIGHT CARRIAGES`, 512, 30, {
+    size: 13, weight: 800, color: PALETTE.muted, align: 'center',
   });
 
-  // Left card: the job, the decision, the clock.
-  card(ctx, 48, 164, 448, 252, { fill: '#101426', stroke: PALETTE.cardLine, lineWidth: 1.5 });
-  text(ctx, 'THE JOB', 64, 188, { size: 13, weight: 800, color: PALETTE.amber });
-  let y = para(
-    ctx,
-    'Slip from the front vestibule to the rear door of a night train. Take the jewel case, choose BANK or CARRY, and reach the green EXIT unseen.',
-    64,
-    210,
-    416,
-    { size: 13, lh: 18, color: PALETTE.text },
-  );
-  const dy = Math.max(y + 6, 262);
-  fillRR(ctx, 64, dy, 204, 62, 8, '#2a2410', PALETTE.gold, 1.5);
-  text(ctx, `BANK ${money(PRICES.bank)}`, 74, dy + 20, { size: 14, weight: 800, color: PALETTE.gold });
-  text(ctx, 'clears every WARY', 74, dy + 36, { size: 12, weight: 600, color: PALETTE.text });
-  text(ctx, 'still must reach EXIT', 74, dy + 51, { size: 12, weight: 600, color: PALETTE.muted });
-  fillRR(ctx, 276, dy, 204, 62, 8, '#2a2010', PALETTE.amber, 1.5);
-  text(ctx, `CARRY ${money(PRICES.carry)}`, 286, dy + 20, { size: 14, weight: 800, color: PALETTE.gold });
-  text(ctx, `+${money(PRICES.risk)} risk · slower`, 286, dy + 36, { size: 12, weight: 600, color: PALETTE.text });
-  text(ctx, '+2%/s heat · alarm loses it', 286, dy + 51, { size: 12, weight: 600, color: PALETTE.muted });
+  // Giant serif title with gold gradient, dark outline and drop shadow.
+  const title = 'THE NIGHT TRAIN';
+  let size = 88;
+  ctx.font = fontStr(size, 800, false, true);
+  let tw = ctx.measureText(title).width;
+  if (tw > 950) {
+    size = Math.floor(size * 950 / tw);
+    ctx.font = fontStr(size, 800, false, true);
+    tw = ctx.measureText(title).width;
+  }
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  ctx.lineJoin = 'round';
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillText(title, 514, 128);
+  ctx.lineWidth = 8;
+  ctx.strokeStyle = '#241804';
+  ctx.strokeText(title, 512, 123);
+  const grad = ctx.createLinearGradient(0, 50, 0, 132);
+  grad.addColorStop(0, '#fff5cc');
+  grad.addColorStop(0.5, '#ffd24a');
+  grad.addColorStop(1, '#c98a1e');
+  ctx.fillStyle = grad;
+  ctx.fillText(title, 512, 123);
+  ctx.restore();
 
-  const cy = dy + 84;
-  text(ctx, 'TUNNEL 4.8s', 64, cy, { size: 12, weight: 800, color: '#aab4ff' });
-  text(ctx, `— dark band ${CLOCK.tunnelBand}px wide, cones dim (0.3× light)`, 150, cy, { size: 12, weight: 600, color: PALETTE.muted });
-  text(ctx, 'STATION 3.2s', 64, cy + 18, { size: 12, weight: 800, color: PALETTE.amber });
-  text(ctx, `— band ${CLOCK.stationBand}px wide, cones longer +4° and bright (1.8×)`, 150, cy + 18, { size: 12, weight: 600, color: PALETTE.muted });
+  text(ctx, `BANK ${money(PRICES.bank)} or CARRY ${money(PRICES.carry)} — ${money(PRICES.risk)} AT RISK.`, 512, 164, {
+    size: 24, weight: 800, color: PALETTE.text, align: 'center',
+  });
+  text(ctx, 'Slip through walled night carriages, take the jewel case, and reach the green EXIT unseen.', 512, 188, {
+    size: 14, weight: 600, color: PALETTE.muted, align: 'center',
+  });
 
-  // Right card: controls.
-  card(ctx, 512, 164, 464, 252, { fill: '#101426', stroke: PALETTE.cardLine, lineWidth: 1.5 });
-  text(ctx, 'HOW TO PLAY', 528, 188, { size: 13, weight: 800, color: PALETTE.amber });
-  const rows = [
-    ['WASD', 'Move (arrows work too)'],
-    ['E', `Bank the jewel case ${money(PRICES.bank)} · exit at the green door`],
-    ['C', `Carry the jewel case ${money(PRICES.carry)} — slower, +2%/s heat`],
-    ['SPACE', `Wait 3.2s — ${money(PRICES.wait)}, resets every conductor's WARY`],
-    ['Q', `Coin lure — ${money(PRICES.coin)}, noise 150px, distracts 2.2s`],
-    ['SHIFT', `Dash 0.2s — ${money(PRICES.dash)}, noise 150px, 2.0s cooldown`],
-    ['R', 'Brake cord (once) — clock frozen 6.0s, all four +28% WARY'],
-    ['P', 'Pause · M mute · A almanac from the title'],
-    ['ENTER', 'Confirm · next level · retry after a failed run'],
-  ];
-  for (let i = 0; i < rows.length; i += 1) {
-    keyRow(ctx, rows[i][0], rows[i][1], 528, 212 + i * 22, 432);
+  // Left panel: the 8 rounds with par and STEALTH / HEIST badges.
+  card(ctx, 24, 206, 212, 334, { fill: '#101426', stroke: PALETTE.cardLine, lineWidth: 1.5 });
+  text(ctx, 'ROUNDS', 38, 230, { size: 14, weight: 800, color: PALETTE.gold });
+  text(ctx, '8 stops · par by stop', 38, 247, { size: 12, weight: 600, color: PALETTE.dim });
+  for (let s = 0; s < STOP_COUNT; s += 1) {
+    const ry = 262 + s * 34;
+    const par = 20 + (s + 1) * 1.5;
+    text(ctx, STOP_NAMES[s], 38, ry + 12, { size: 13, weight: 700, color: PALETTE.text });
+    text(ctx, `par ${secs(par)}`, 222, ry + 12, { size: 12, weight: 700, mono: true, color: PALETTE.muted, align: 'right' });
+    const heist = s >= 4;
+    const col = heist ? PALETTE.amber : PALETTE.teal;
+    pill(ctx, heist ? 'HEIST' : 'STEALTH', 38, ry + 17, {
+      size: 12, weight: 800, h: 16, padX: 6, fill: hexA(col, 0.16), stroke: col, color: col, r: 4,
+    });
   }
 
-  // Buttons.
-  const meta = levelMeta(view.lastLevel ?? 0);
-  const label = `ENTER — PLAY L${meta.id} · ${meta.name.toUpperCase()}`;
-  const bw = Math.ceil(measure(ctx, label, 15, 800) + 36);
-  fillRR(ctx, 48, 436, bw, 42, 21, PALETTE.gold, '#fff0b8', 2);
-  text(ctx, label, 48 + bw / 2, 462.5, { size: 15, weight: 800, color: '#2a1c04', align: 'center' });
-  pill(ctx, 'A — ALMANAC', 48 + bw + 12, 439, { fill: PALETTE.card, stroke: PALETTE.cardLine, size: 13, h: 36, padX: 16, color: PALETTE.text });
-  pill(ctx, 'H — HOW TO PLAY', 48 + bw + 12 + 152, 439, { fill: PALETTE.card, stroke: PALETTE.cardLine, size: 13, h: 36, padX: 16, color: PALETTE.text });
+  // Right panel: hands and prices.
+  card(ctx, 788, 206, 212, 334, { fill: '#101426', stroke: PALETTE.cardLine, lineWidth: 1.5 });
+  text(ctx, 'YOUR HANDS', 802, 230, { size: 14, weight: 800, color: PALETTE.gold });
+  text(ctx, 'keys and prices', 802, 247, { size: 12, weight: 600, color: PALETTE.dim });
+  const keys = [
+    ['WASD', 'Move (or arrows)'],
+    ['E', `Bank ${money(PRICES.bank)} or exit`],
+    ['C', `Carry ${money(PRICES.carry)}, slower`],
+    ['SPACE', `Wait ${money(PRICES.wait)} · 3.2s`],
+    ['Q', `Coin ${money(PRICES.coin)} · lure`],
+    ['SHIFT', `Dash ${money(PRICES.dash)} · 0.2s`],
+    ['R', 'Brake cord · free'],
+    ['P', 'Pause · M mute'],
+    ['ENTER', 'Start · retry'],
+  ];
+  for (let i = 0; i < keys.length; i += 1) {
+    const ry = 262 + i * 32;
+    const kw = Math.ceil(measure(ctx, keys[i][0], 12, 800) + 12);
+    fillRR(ctx, 802, ry, kw, 19, 4, '#2c3354', '#46538a', 1);
+    text(ctx, keys[i][0], 802 + kw / 2, ry + 10, {
+      size: 12, weight: 800, color: PALETTE.text, align: 'center', baseline: 'middle',
+    });
+    text(ctx, keys[i][1], 802 + kw + 8, ry + 13, { size: 12, weight: 600, color: PALETTE.text });
+  }
 
-  text(
-    ctx,
-    `GRADE  S: escape at/under par, peak WARY ≤${GRADE.ghostPeak}%, tolls ≤${money(GRADE.sTollMax)} · A: ≤1.25× par, peak ≤${GRADE.aPeak}% · B: escape · F: caught`,
-    48,
-    508,
-    { size: 12, weight: 600, color: PALETTE.muted },
-  );
-  text(
-    ctx,
-    `MEDALS  ${MEDALS.map((m) => `${m.name}: ${m.rule}`).join(' · ')} · 3 per level × ${LEVEL_COUNT} = ${MEDAL_COUNT.toLocaleString('en-US')}`,
-    48,
-    528,
-    { size: 12, weight: 600, color: PALETTE.muted },
-  );
+  // Centre hero: live walled carriage preview.
+  card(ctx, 248, 206, 528, 334, { fill: '#0c1022', stroke: PALETTE.cardLine, lineWidth: 2 });
+  text(ctx, 'L9 · BRASS SLEEPER · HOLLOW MILE', 262, 228, { size: 13, weight: 800, color: PALETTE.gold });
+  text(ctx, 'LIVE CARRIAGE PREVIEW', 762, 228, { size: 12, weight: 700, color: PALETTE.dim, align: 'right' });
+  if (view.demoState) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(250, 234, 524, 276);
+    ctx.clip();
+    ctx.translate(253, 236);
+    ctx.scale(0.6, 0.6);
+    ctx.translate(-8, -34);
+    drawPlayfield(ctx, view.demoState, { mini: true });
+    ctx.restore();
+  }
+  text(ctx, 'CONDUCTORS: MARA · IVO · PETR · SANA · 8.0s TUNNEL / STATION CLOCK', 512, 526, {
+    size: 12, weight: 700, color: PALETTE.muted, align: 'center',
+  });
 
+  // Footer scale strip.
   ctx.fillStyle = '#1c2340';
-  ctx.fillRect(0, 580, 1024, 1);
-  text(
-    ctx,
-    `Progress saves automatically · ${CARRIAGE_COUNT} carriages × ${STOP_COUNT} stops = ${LEVEL_COUNT} levels · 20 cover kinds · 4 conductors`,
-    48,
-    608,
-    { size: 12, weight: 600, color: PALETTE.dim },
-  );
+  ctx.fillRect(0, 552, 1024, 1);
+  text(ctx, `${CARRIAGE_COUNT} carriages × ${STOP_COUNT} stops = ${LEVEL_COUNT} levels`, 512, 588, {
+    size: 24, weight: 800, color: PALETTE.gold, align: 'center',
+  });
+  text(ctx, `${MEDAL_COUNT.toLocaleString('en-US')} medals · 20 cover kinds · 4 conductors · 8.0s tunnel/station clock`, 512, 612, {
+    size: 14, weight: 700, color: PALETTE.muted, align: 'center',
+  });
+  text(ctx, 'ENTER START · A ALMANAC · H HOW TO PLAY', 512, 634, {
+    size: 13, weight: 800, color: PALETTE.text, align: 'center',
+  });
 }
 
 export function drawHelp(ctx) {
@@ -154,11 +182,11 @@ export function drawHelp(ctx) {
   };
   sec(
     'THE LOOP',
-    'Move with WASD or the arrow keys. Reach the gold jewel case and press E to BANK it ($1,140, clears every conductor\'s WARY, but you still must reach the EXIT) or C to CARRY it ($1,710, slower, +2%/s carry heat). Touch the green EXIT badge at the rear door to escape.',
+    'Move with WASD or the arrow keys through walled carriages and door gaps. Reach the gold jewel case and press E to BANK it ($1,140, clears every conductor\'s WARY, but you still must reach the EXIT) or C to CARRY it ($1,710, slower, +2%/s carry heat). Touch the cyan EXIT gate at the rear door to escape.',
   );
   sec(
     'BEING SEEN',
-    'Every conductor sweeps a solid red vision cone. Inside a cone WARY climbs fast in station light (1.8×) and 6× slower inside the dark indigo band (0.3×). At 18% a conductor stops and stares at the spot where it glimpsed you; step out of the cone and it loses interest and cools 24%/s (30%/s in the band). 100% = alarm and the run ends. Breaking a stare at 55% or more is a near miss, shown in the strip under the playfield.',
+    'Amber cones are searching; a red cone means a conductor sees you. Walls and covers clip every cone. WARY climbs fast in station light (1.8×) and 6× slower inside the dark indigo band (0.3×). At 18% a conductor stops and stares (red) at the spot where it glimpsed you; break line of sight and it cools 24%/s (30%/s in the band). 100% = alarm and the run ends. Breaking a stare at 55% or more is a near miss, shown in the strip under the playfield.',
   );
   sec(
     'PRICED TRICKS',
@@ -168,20 +196,24 @@ export function drawHelp(ctx) {
     'GRADES & MEDALS',
     'S: escape at or under par, peak WARY ≤60%, tolls ≤$44. A: ≤1.25× par and peak ≤85%. B: escape. F: caught. Medals: GHOST (peak ≤60%), SWIFT (at or under par), CARRY (exit carrying the case) — 3 per level, 1,152 in all.',
   );
-  pill(ctx, 'H / ESC — CLOSE · ENTER — PLAY', 116, 542, { fill: PALETTE.gold, stroke: '#fff0b8', color: '#2a1c04', size: 13, h: 30, padX: 16 });
+  pill(ctx, 'H / ESC — CLOSE · ENTER — PLAY', 116, 542, {
+    fill: PALETTE.gold, stroke: '#fff0b8', color: '#2a1c04', size: 13, h: 30, padX: 16,
+  });
 }
 
 // ---- almanac --------------------------------------------------------------------------------
 
-const GRID = { x0: 120, x1: 1004, y0: 336, cellH: 24, pitch: 26, cols: CARRIAGE_COUNT };
-GRID.cellW = (GRID.x1 - GRID.x0) / GRID.cols;
+const GRID = {
+  x0: 96, y0: 438, pitchX: 19, pitchY: 16, cellW: 15.5, cellH: 11, cols: CARRIAGE_COUNT, rows: STOP_COUNT,
+};
 
 export function almanacCellAt(px, py) {
-  if (px < GRID.x0 || px >= GRID.x1) return -1;
-  const col = Math.floor((px - GRID.x0) / GRID.cellW);
-  const row = Math.floor((py - GRID.y0) / GRID.pitch);
-  if (col < 0 || col >= GRID.cols || row < 0 || row >= STOP_COUNT) return -1;
-  if (py - GRID.y0 - row * GRID.pitch > GRID.cellH) return -1;
+  if (px < GRID.x0 || py < GRID.y0) return -1;
+  const col = Math.floor((px - GRID.x0) / GRID.pitchX);
+  const row = Math.floor((py - GRID.y0) / GRID.pitchY);
+  if (col < 0 || col >= GRID.cols || row < 0 || row >= GRID.rows) return -1;
+  if (px - GRID.x0 - col * GRID.pitchX > GRID.cellW) return -1;
+  if (py - GRID.y0 - row * GRID.pitchY > GRID.cellH) return -1;
   return col * STOP_COUNT + row;
 }
 
@@ -189,8 +221,8 @@ export function almanacCellRect(index) {
   const col = Math.floor(index / STOP_COUNT);
   const row = index % STOP_COUNT;
   return {
-    x: GRID.x0 + col * GRID.cellW,
-    y: GRID.y0 + row * GRID.pitch,
+    x: GRID.x0 + col * GRID.pitchX,
+    y: GRID.y0 + row * GRID.pitchY,
     w: GRID.cellW,
     h: GRID.cellH,
   };
@@ -204,6 +236,67 @@ function gradeStyle(grade) {
   return { fill: '#141a30', stroke: '#232a45', ink: '#5b668c' };
 }
 
+const PATROL_CARDS = [
+  { id: 'mara', quirk: 'DOZES 1.8s', l1: 'Top corridor · 54px/s', l2: 'sleeps 1.8s at east end' },
+  { id: 'ivo', quirk: 'LOOKS AWAY 1.4s', l1: 'Left passage · 48px/s', l2: 'turns away 1.4s at ends' },
+  { id: 'petr', quirk: 'SLOW TURN 1.4s', l1: 'Bottom corridor · 50px/s', l2: 'slow sweep at east end' },
+  { id: 'sana', quirk: 'DOOR LOOP', l1: 'Dining–Cabin · 52px/s', l2: 'pauses 1.0–1.4s at ends' },
+];
+
+function drawForecastPlate(ctx, state, x, y, w, h) {
+  const fc = state ? guardMemoryForecast(state) : null;
+  card(ctx, x, y, w, h, { fill: '#141a30', stroke: '#7f8cff', lineWidth: 1.5 });
+  text(ctx, `GUARD MEMORY · ${fc ? fc.name : '—'}`, x + 12, y + 22, { size: 14, weight: 800, color: PALETTE.gold });
+  text(ctx, 'FORECAST', x + w - 12, y + 22, { size: 12, weight: 700, color: PALETTE.dim, align: 'right' });
+  const blocks = [
+    {
+      label: 'NEXT TURN',
+      value: fc ? fc.dir : '—',
+      sub: fc ? `turns in ${secs(fc.looksAway)}` : '',
+      color: PALETTE.text,
+    },
+    {
+      label: 'LOOKS AWAY',
+      value: fc ? secs(fc.looksAway) : '—',
+      sub: 'before turning',
+      color: PALETTE.amber,
+    },
+    {
+      label: 'SEEN AFTER',
+      value: fc ? `${fc.seenAfter}%` : '—',
+      sub: 'one 0.08s glimpse',
+      color: fc && fc.seenAfter >= GUARD.suspiciousAt ? PALETTE.red : PALETTE.green,
+    },
+  ];
+  for (let i = 0; i < blocks.length; i += 1) {
+    const b = blocks[i];
+    const bx = x + 12 + i * 114;
+    text(ctx, b.label, bx, y + 48, { size: 12, weight: 700, color: PALETTE.dim });
+    text(ctx, b.value, bx, y + 74, { size: 20, weight: 800, color: b.color });
+    text(ctx, b.sub, bx, y + 94, { size: 12, weight: 600, color: PALETTE.muted });
+    if (i === 0 && fc) {
+      ctx.save();
+      ctx.translate(bx + 98, y + 66);
+      ctx.rotate(fc.nextFacing);
+      ctx.strokeStyle = PALETTE.gold;
+      ctx.fillStyle = PALETTE.gold;
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-9, 0);
+      ctx.lineTo(7, 0);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(11, 0);
+      ctx.lineTo(3, -6);
+      ctx.lineTo(3, 6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+}
+
 export function drawAlmanac(ctx, view) {
   ctx.fillStyle = PALETTE.backdrop;
   ctx.fillRect(0, 0, 1024, 640);
@@ -211,120 +304,122 @@ export function drawAlmanac(ctx, view) {
   ctx.fillRect(0, 0, 1024, 44);
   ctx.fillStyle = PALETTE.headerLine;
   ctx.fillRect(0, 43, 1024, 1);
-  text(ctx, 'ALMANAC', 16, 29, { size: 18, weight: 800, color: PALETTE.gold });
-  text(ctx, 'THE NIGHT TRAIN · 48 CARRIAGES × 8 STOPS', 122, 29, { size: 12, weight: 700, color: PALETTE.muted });
-  text(ctx, 'ESC — BACK · ARROWS — SELECT · ENTER — PLAY · CLICK A CELL', 1010, 29, { size: 12, weight: 700, color: PALETTE.dim, align: 'right' });
 
   const save = view.save;
   const cleared = save ? countCleared(save) : 0;
   const medals = save ? countMedals(save) : 0;
-  const tiles = [
-    [`${LEVEL_COUNT}`, 'LEVELS'],
-    [`${MEDAL_COUNT.toLocaleString('en-US')}`, 'MEDALS'],
-    ['20', 'COVER KINDS'],
-    ['4', 'CONDUCTORS'],
-    [`${CARRIAGE_COUNT}`, 'CARRIAGES'],
-    [`${STOP_COUNT}`, 'STOPS'],
-  ];
-  for (let i = 0; i < tiles.length; i += 1) {
-    const x = 16 + i * 166;
-    card(ctx, x, 52, 158, 54, { fill: PALETTE.card, stroke: PALETTE.cardLine });
-    text(ctx, tiles[i][0], x + 12, 80, { size: 21, weight: 800, color: PALETTE.gold });
-    text(ctx, tiles[i][1], x + 12, 97, { size: 12, weight: 700, color: PALETTE.muted });
+  const state = view.state || null;
+  const idx = view.almanacIndex ?? 22;
+  const meta = levelMeta(idx);
+  const par = state ? state.level.par : 20 + meta.stop * 1.5;
+
+  text(ctx, 'PATROL ALMANAC', 14, 30, { size: 22, weight: 800, color: PALETTE.gold });
+  const almanacTitleW = measure(ctx, 'PATROL ALMANAC', 22, 800);
+  text(ctx, `THE NIGHT TRAIN · ${CARRIAGE_COUNT} CARRIAGES × ${STOP_COUNT} STOPS`, 14 + almanacTitleW + 16, 29, {
+    size: 12, weight: 700, color: PALETTE.muted,
+  });
+  text(ctx, `L${meta.id} · ${meta.carriageName} · ${meta.stopName} · par ${secs(par)}`.toUpperCase(), 1010, 29, {
+    size: 13, weight: 800, color: PALETTE.text, align: 'right',
+  });
+
+  // Left: live carriage preview.
+  card(ctx, 10, 50, 640, 335, { fill: '#0c1022', stroke: PALETTE.cardLine, lineWidth: 2 });
+  if (state) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(12, 52, 636, 331);
+    ctx.clip();
+    ctx.translate(10, 50);
+    ctx.scale(640 / 864, 640 / 864);
+    ctx.translate(-8, -34);
+    drawPlayfield(ctx, state, { mini: true });
+    ctx.restore();
+  }
+  text(ctx, `LIVE PREVIEW · L${meta.id} ${meta.carriageName} · ${meta.stopName} · par ${secs(par)}`.toUpperCase(), 14, 400, {
+    size: 12, weight: 700, color: PALETTE.muted,
+  });
+  if (state) {
+    const cov = playerCoverState(state);
+    const inCover = Boolean(cov.inCover);
+    text(ctx, inCover ? 'YOU · IN COVER' : 'YOU · EXPOSED', 646, 400, {
+      size: 12, weight: 800, color: inCover ? PALETTE.green : PALETTE.red, align: 'right',
+    });
   }
 
-  // Night clock schedule strip.
-  card(ctx, 16, 114, 488, 176, { fill: '#101426', stroke: PALETTE.cardLine });
-  text(ctx, 'NIGHT CLOCK — 8.0s CYCLE', 28, 134, { size: 13, weight: 800, color: PALETTE.amber });
-  const bx = 28;
-  const bw = 464;
-  const tw = (bw * CLOCK.tunnel) / CLOCK.cycle;
-  fillRR(ctx, bx, 144, tw - 2, 42, 6, '#23276a', PALETTE.bandEdge, 1.5);
-  text(ctx, `TUNNEL ${CLOCK.tunnel.toFixed(1)}s`, bx + (tw - 2) / 2, 163, { size: 13, weight: 800, color: '#dfe3ff', align: 'center' });
-  text(ctx, `BAND ${CLOCK.tunnelBand}px · light 0.3×`, bx + (tw - 2) / 2, 179, { size: 12, weight: 600, color: '#aab4ff', align: 'center' });
-  const sx = bx + tw;
-  fillRR(ctx, sx, 144, bw - tw, 42, 6, '#6a4412', PALETTE.amber, 1.5);
-  text(ctx, `STATION ${CLOCK.station.toFixed(1)}s`, sx + (bw - tw) / 2, 163, { size: 13, weight: 800, color: '#ffe9c4', align: 'center' });
-  text(ctx, `BAND ${CLOCK.stationBand}px · light 1.8×`, sx + (bw - tw) / 2, 179, { size: 12, weight: 600, color: '#ffd9a0', align: 'center' });
-  const notes = [
-    'Dark band = safe strip: in a cone, WARY climbs 6× slower (0.3× vs 1.8×).',
-    'Band swings on a 12s wave: 168px wide in tunnel, 64px at stations.',
-    'At stations cones grow 1.25× longer and +4° wider; the band shrinks.',
-    'WARY cools 24%/s (30%/s in band) · 100% = alarm · near miss at 55%+.',
-    'Brake cord: freezes the clock 6.0s, +28% WARY to all four, noise 260px.',
-  ];
-  for (let i = 0; i < notes.length; i += 1) {
-    text(ctx, notes[i], 28, 206 + i * 16, { size: 12, weight: 600, color: PALETTE.muted });
-  }
+  // Right top: guard memory forecast plate.
+  drawForecastPlate(ctx, state, 660, 50, 354, 112);
 
-  // Four conductor portraits.
-  card(ctx, 512, 114, 496, 176, { fill: '#101426', stroke: PALETTE.cardLine });
-  text(ctx, '4 CONDUCTORS — LEARNABLE PATROLS', 524, 134, { size: 13, weight: 800, color: PALETTE.amber });
-  const guards = [
-    ['mara', 'MARA', 'tall · top aisle', 'y=174, x 180–440', 'dozes at an end', 'range 220 · 54px/s'],
-    ['ivo', 'IVO', 'broad · left column', 'x=140, y 140–448', 'looks away at ends', 'range 216 · 48px/s'],
-    ['petr', 'PETR', 'hunched · bottom', 'y=420, x 180–560', 'turns at east end', 'range 218 · 50px/s'],
-    ['sana', 'SANA', 'slim · right column', 'x=700, y 140–448', 'looks away at ends', 'range 232 · 52px/s'],
-  ];
-  for (let i = 0; i < guards.length; i += 1) {
-    const [id, name, l1, l2, l3, l4] = guards[i];
-    const gx = 524 + i * 118;
-    drawGuardPortrait(ctx, id, gx, 144, 52);
-    text(ctx, name, gx, 212, { size: 13, weight: 800, color: PALETTE.text });
-    text(ctx, l1, gx, 227, { size: 12, weight: 600, color: PALETTE.muted });
-    text(ctx, l2, gx, 242, { size: 12, weight: 600, color: PALETTE.muted });
-    text(ctx, l3, gx, 257, { size: 12, weight: 700, color: PALETTE.amber });
-    text(ctx, l4, gx, 272, { size: 12, weight: 600, color: PALETTE.dim });
-  }
-
-  // Level grid: 48 columns (carriages) x 8 rows (stops).
-  card(ctx, 16, 298, 992, 300, { fill: '#101426', stroke: PALETTE.cardLine });
-  text(ctx, `LEVEL GRID — ${CARRIAGE_COUNT} CARRIAGES × ${STOP_COUNT} STOPS = ${LEVEL_COUNT} LEVELS`, 28, 317, { size: 13, weight: 800, color: PALETTE.amber });
-  text(ctx, `CLEARED ${cleared}/${LEVEL_COUNT} · MEDALS ${medals}/${MEDAL_COUNT.toLocaleString('en-US')}`, 996, 317, { size: 12, weight: 700, color: PALETTE.muted, align: 'right' });
-  for (let c = 0; c < GRID.cols; c += 1) {
-    text(ctx, String(c + 1), GRID.x0 + c * GRID.cellW + GRID.cellW / 2, GRID.y0 - 5, { size: 12, weight: 600, color: PALETTE.dim, align: 'center' });
-  }
-  for (let s = 0; s < STOP_COUNT; s += 1) {
-    const ry = GRID.y0 + s * GRID.pitch;
-    text(ctx, STOP_NAMES[s], GRID.x0 - 8, ry + 16, { size: 12, weight: 600, color: PALETTE.muted, align: 'right' });
-    for (let c = 0; c < GRID.cols; c += 1) {
-      const idx = c * STOP_COUNT + s;
-      const rec = save && save.levels ? save.levels[idx] : null;
-      const st = gradeStyle(rec ? rec.grade : null);
-      const cx = GRID.x0 + c * GRID.cellW;
-      const selected = idx === view.almanacIndex;
-      fillRR(ctx, cx + 1, ry + 1, GRID.cellW - 2, GRID.cellH - 2, 3, st.fill, selected ? '#ffffff' : st.stroke, selected ? 2 : 1);
-      text(ctx, rec ? rec.grade : '·', cx + GRID.cellW / 2, ry + 17, { size: 12, weight: 800, color: st.ink, align: 'center' });
+  // Right middle: 2x2 patrol cards.
+  for (let i = 0; i < PATROL_CARDS.length; i += 1) {
+    const c = PATROL_CARDS[i];
+    const cx = 660 + (i % 2) * 181;
+    const cy = 170 + Math.floor(i / 2) * 118;
+    const cw = 173;
+    const ch = 110;
+    card(ctx, cx, cy, cw, ch, { fill: '#101426', stroke: PALETTE.cardLine, lineWidth: 1.5 });
+    drawGuardPortrait(ctx, c.id, cx + 10, cy + 10, 38);
+    const g = state ? state.guards.find((q) => q.id === c.id) : null;
+    text(ctx, g ? g.name : c.id.toUpperCase(), cx + 56, cy + 26, { size: 15, weight: 800, color: PALETTE.text });
+    text(ctx, c.quirk, cx + 56, cy + 42, { size: 12, weight: 800, color: PALETTE.amber });
+    text(ctx, c.l1, cx + 10, cy + 64, { size: 12, weight: 600, color: PALETTE.muted });
+    text(ctx, c.l2, cx + 10, cy + 80, { size: 12, weight: 600, color: PALETTE.muted });
+    if (g) {
+      const info = guardRailState(g);
+      text(ctx, `NOW · ${info.label} ${secs(info.left)}`, cx + 10, cy + 100, {
+        size: 12, weight: 700, color: info.color,
+      });
     }
   }
-  // Legend.
-  let lx = 28;
-  const legend = [['S', 'gold'], ['A', 'green'], ['B', 'amber'], ['F', 'caught'], ['·', 'unplayed']];
+
+  // Route map: 48 carriages x 8 stops.
+  text(ctx, `ROUTE MAP · ${CARRIAGE_COUNT} CARRIAGES × ${STOP_COUNT} STOPS = ${LEVEL_COUNT} LEVELS`, 14, 420, {
+    size: 14, weight: 800, color: PALETTE.gold,
+  });
+  const legend = [['S', 'S'], ['A', 'A'], ['B', 'B'], ['F', 'F']];
   for (let i = 0; i < legend.length; i += 1) {
-    const st = i < 4 ? gradeStyle(legend[i][0]) : gradeStyle(null);
-    fillRR(ctx, lx, 560, 18, 18, 4, st.fill, st.stroke, 1);
-    text(ctx, legend[i][0], lx + 9, 574, { size: 12, weight: 800, color: st.ink, align: 'center' });
-    const lw = text(ctx, legend[i][1], lx + 24, 574, { size: 12, weight: 600, color: PALETTE.muted });
-    lx += 24 + lw + 18;
+    const st = gradeStyle(legend[i][0]);
+    const lx = 880 + i * 32;
+    fillRR(ctx, lx, 406, 18, 14, 3, st.fill, st.stroke, 1);
+    text(ctx, legend[i][0], lx + 9, 417, { size: 12, weight: 800, color: st.ink, align: 'center' });
   }
-  const sel = levelMeta(view.almanacIndex ?? 0);
-  const rec = save && save.levels ? save.levels[sel.index] : null;
-  const mc = rec ? medalCount(rec.medals) : 0;
-  text(
-    ctx,
-    `SELECTED  L${sel.id} · ${sel.name.toUpperCase()} · PAR ${secs(20 + sel.stop * 1.5)} · BEST ${rec ? rec.grade : '—'}${rec && rec.bestTime !== null ? ` ${secs(rec.bestTime)}` : ''} · MEDALS ${mc}/3`,
-    28,
-    590,
-    { size: 12, weight: 700, color: PALETTE.text },
-  );
-  text(ctx, 'ENTER — PLAY SELECTED LEVEL · ESC — BACK TO TITLE', 996, 590, { size: 12, weight: 700, color: PALETTE.gold, align: 'right' });
-  text(
-    ctx,
-    'S = escape at/under par, peak WARY ≤60%, tolls ≤$44 · A = ≤1.25× par, peak ≤85% · B = escape · F = caught',
-    16,
-    624,
-    { size: 12, weight: 600, color: PALETTE.dim },
-  );
+  for (let c = 0; c < GRID.cols; c += 1) {
+    text(ctx, String(c + 1), GRID.x0 + c * GRID.pitchX + GRID.cellW / 2, 434, {
+      size: 12, weight: 600, color: PALETTE.dim, align: 'center',
+    });
+  }
+  for (let s = 0; s < STOP_COUNT; s += 1) {
+    const ry = GRID.y0 + s * GRID.pitchY;
+    text(ctx, STOP_NAMES[s], 90, ry + 10, { size: 12, weight: 600, color: PALETTE.muted, align: 'right' });
+    for (let c = 0; c < GRID.cols; c += 1) {
+      const cellIdx = c * STOP_COUNT + s;
+      const rec = save && save.levels ? save.levels[cellIdx] : null;
+      const st = gradeStyle(rec ? rec.grade : null);
+      const cx = GRID.x0 + c * GRID.pitchX;
+      const selected = cellIdx === idx;
+      fillRR(ctx, cx + 0.5, ry + 0.5, GRID.cellW, GRID.cellH, 2, st.fill, selected ? '#ffffff' : st.stroke, selected ? 2 : 1);
+      if (rec) {
+        text(ctx, rec.grade, cx + GRID.cellW / 2 + 0.5, ry + 9.5, {
+          size: 12, weight: 800, color: st.ink, align: 'center', baseline: 'middle',
+        });
+      }
+    }
+  }
+
+  text(ctx, `${CARRIAGE_COUNT} carriages × ${STOP_COUNT} stops = ${LEVEL_COUNT} levels`, 14, 584, {
+    size: 18, weight: 800, color: PALETTE.gold,
+  });
+  text(ctx, `CLEARED ${cleared}/${LEVEL_COUNT} · MEDALS ${medals}/${MEDAL_COUNT.toLocaleString('en-US')}`, 1010, 582, {
+    size: 13, weight: 700, color: PALETTE.muted, align: 'right',
+  });
+  text(ctx, `${MEDAL_COUNT.toLocaleString('en-US')} medals · 20 cover kinds · 4 conductors · every level is one walled carriage maze`, 14, 604, {
+    size: 13, weight: 600, color: PALETTE.muted,
+  });
+  text(ctx, '3 medals per level: GHOST peak ≤60% · SWIFT ≤ par · CARRY exit with the case', 14, 626, {
+    size: 13, weight: 600, color: PALETTE.dim,
+  });
+  text(ctx, `ENTER — PLAY L${meta.id} · ESC — BACK`, 1010, 626, {
+    size: 13, weight: 800, color: PALETTE.gold, align: 'right',
+  });
 }
 
 // ---- grade ledger ---------------------------------------------------------------------------
@@ -340,13 +435,20 @@ function drawRouteMap(ctx, ledger, x, y, w, h) {
   ctx.clip();
   ctx.fillStyle = PALETTE.floor;
   ctx.fillRect(x, y, w, h);
-  // Covers from the level that produced the ledger (route map is drawn from the same level).
+  const walls = ledger.walls || [];
+  for (let i = 0; i < walls.length; i += 1) {
+    const wl = walls[i];
+    ctx.fillStyle = PALETTE.wall;
+    ctx.fillRect(fx(wl.x), fy(wl.y), Math.max(1, wl.w * sx), Math.max(1, wl.h * sy));
+    ctx.strokeStyle = PALETTE.wallLight;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(fx(wl.x), fy(wl.y), Math.max(1, wl.w * sx), Math.max(1, wl.h * sy));
+  }
   const covers = ledger.covers || [];
   for (let i = 0; i < covers.length; i += 1) {
     const c = covers[i];
     fillRR(ctx, fx(c.x), fy(c.y), c.w * sx, c.h * sy, 3, PALETTE.wall, c.trim || PALETTE.wallTrim, 1.5);
   }
-  // Route line.
   const route = ledger.route || [];
   if (route.length > 1) {
     ctx.strokeStyle = '#f4efe2';
@@ -358,13 +460,12 @@ function drawRouteMap(ctx, ledger, x, y, w, h) {
     for (let i = 1; i < route.length; i += 1) ctx.lineTo(fx(route[i].x), fy(route[i].y));
     ctx.stroke();
   }
-  // Start, case, exit, end.
-  const start = ledger.start || { x: 56, y: 300 };
+  const start = ledger.start || { x: 56, y: 436 };
   ctx.fillStyle = PALETTE.teal;
   ctx.beginPath();
   ctx.arc(fx(start.x), fy(start.y), 4.5, 0, Math.PI * 2);
   ctx.fill();
-  const cp = ledger.casePos || { x: 676, y: 172 };
+  const cp = ledger.casePos || { x: 760, y: 128 };
   const cx = fx(cp.x);
   const cy = fy(cp.y);
   ctx.fillStyle = ledger.caseState === 'none' ? '#101426' : PALETTE.gold;
@@ -378,9 +479,11 @@ function drawRouteMap(ctx, ledger, x, y, w, h) {
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
-  const er = ledger.exitRect || { x: 622, y: 432, w: 92, h: 52 };
+  const er = ledger.exitRect || { x: 774, y: 332, w: 84, h: 132 };
   fillRR(ctx, fx(er.x), fy(er.y), er.w * sx, er.h * sy, 3, PALETTE.exit, '#b6ffd4', 1.5);
-  text(ctx, 'EXIT', fx(er.x + er.w / 2), fy(er.y + er.h / 2) + 4, { size: 12, weight: 800, color: PALETTE.exitText, align: 'center' });
+  text(ctx, 'EXIT', fx(er.x + er.w / 2), fy(er.y + er.h / 2) + 4, {
+    size: 12, weight: 800, color: PALETTE.exitText, align: 'center',
+  });
   if (route.length > 0) {
     const end = route[route.length - 1];
     ctx.fillStyle = '#ffffff';
@@ -405,21 +508,19 @@ export function drawGrade(ctx, view) {
   const H = 560;
   card(ctx, X, Y, W, H, { fill: '#101426', stroke: PALETTE.cardLine, lineWidth: 2, r: 12 });
 
-  // Header strip.
   fillRR(ctx, X + 12, Y + 12, W - 24, 44, 8, '#1a2038', PALETTE.cardLine, 1);
   const meta = ledger.meta;
   text(ctx, `LEDGER · CAR ${String(meta.carriage).padStart(2, '0')} · STOP ${meta.stop}/8 · ${meta.name.toUpperCase()}`, X + 26, Y + 40, {
-    size: 14,
-    weight: 800,
-    color: PALETTE.gold,
+    size: 14, weight: 800, color: PALETTE.gold,
   });
   const escaped = ledger.status === 'escaped';
   const statusText = escaped
-    ? `ESCAPED · ${ledger.caseState === 'carried' ? 'CARRIED' : 'BANKED'} ${money(ledger.payout.gross)}`
-    : `CAUGHT BY ${String(ledger.caughtBy || 'A CONDUCTOR').toUpperCase()} · ALARM`;
-  text(ctx, statusText, X + W - 26, Y + 40, { size: 13, weight: 800, color: escaped ? PALETTE.green : PALETTE.red, align: 'right' });
+    ? `ESCAPED · ${ledger.caseState === 'carried' ? 'CARRIED' : 'BANKED'} ${money(ledger.payout.gross)} · NET ${money(ledger.payout.net)}`
+    : `CAUGHT BY ${String(ledger.caughtBy || 'A CONDUCTOR').toUpperCase()} · LOST ${money(ledger.payout.lost)}`;
+  text(ctx, statusText, X + W - 26, Y + 40, {
+    size: 13, weight: 800, color: escaped ? PALETTE.green : PALETTE.red, align: 'right',
+  });
 
-  // Grade badge.
   const gcol = ledger.grade === 'S' ? PALETTE.gold : ledger.grade === 'A' ? PALETTE.green : ledger.grade === 'B' ? PALETTE.amber : PALETTE.red;
   const gcx = X + 78;
   const gcy = Y + 118;
@@ -435,10 +536,13 @@ export function drawGrade(ctx, view) {
   text(ctx, ledger.grade, gcx, gcy + 19, { size: 54, weight: 800, color: gcol, align: 'center' });
   text(ctx, 'GRADE', gcx, gcy + 66, { size: 12, weight: 700, color: PALETTE.muted, align: 'center' });
 
-  // Payout block.
   const px = X + 148;
-  text(ctx, `NET ${money(ledger.payout.net)}`, px, Y + 108, { size: 32, weight: 800, color: ledger.payout.net > 0 ? PALETTE.gold : PALETTE.red });
-  text(ctx, `GROSS ${money(ledger.payout.gross)} − TOLLS ${money(ledger.payout.tolls)}`, px, Y + 132, { size: 14, weight: 700, mono: true, color: PALETTE.text });
+  text(ctx, `NET ${money(ledger.payout.net)}`, px, Y + 108, {
+    size: 32, weight: 800, color: ledger.payout.net > 0 ? PALETTE.gold : PALETTE.red,
+  });
+  text(ctx, `GROSS ${money(ledger.payout.gross)} − TOLLS ${money(ledger.payout.tolls)}`, px, Y + 132, {
+    size: 14, weight: 700, mono: true, color: PALETTE.text,
+  });
   const caseLine =
     ledger.caseState === 'banked'
       ? `BANKED ${money(PRICES.bank)} · heat cleared · still had to exit`
@@ -447,15 +551,18 @@ export function drawGrade(ctx, view) {
         : 'CASE LEFT ON THE TABLE · $0 gross';
   text(ctx, caseLine, px, Y + 152, { size: 12, weight: 600, color: PALETTE.muted });
 
-  // Time vs par.
   const tx = X + 26;
   let ty = Y + 212;
   text(ctx, 'TIME vs PAR', tx, ty, { size: 12, weight: 800, color: PALETTE.amber });
   const diff = ledger.time - ledger.par;
   const diffText = diff <= 0 ? `${secs(-diff)} UNDER PAR` : `${secs(diff)} OVER PAR`;
   const diffCol = diff <= 0 ? PALETTE.green : PALETTE.amber;
-  pill(ctx, diffText, tx + 92, ty - 11, { fill: hexA(diffCol, 0.16), stroke: diffCol, color: diffCol, size: 12, h: 20, padX: 8 });
-  text(ctx, `${secs(ledger.time)} / ${secs(ledger.par)}`, X + 438, ty, { size: 13, weight: 800, mono: true, color: ledger.time <= ledger.par ? PALETTE.green : PALETTE.amber, align: 'right' });
+  pill(ctx, diffText, tx + 92, ty - 11, {
+    fill: hexA(diffCol, 0.16), stroke: diffCol, color: diffCol, size: 12, h: 20, padX: 8,
+  });
+  text(ctx, `${secs(ledger.time)} / ${secs(ledger.par)}`, X + 438, ty, {
+    size: 13, weight: 800, mono: true, color: ledger.time <= ledger.par ? PALETTE.green : PALETTE.amber, align: 'right',
+  });
   const scale = ledger.par * 1.5;
   const barW = 412;
   fillRR(ctx, tx, ty + 8, barW, 10, 5, '#0c1022', null);
@@ -468,10 +575,13 @@ export function drawGrade(ctx, view) {
   text(ctx, `par ${secs(ledger.par)}`, parX, ty + 34, { size: 12, weight: 700, color: PALETTE.text, align: 'center' });
   text(ctx, `${secs(scale)} = 1.5× par`, tx + barW, ty + 34, { size: 12, weight: 600, color: PALETTE.dim, align: 'right' });
 
-  // Peak seen.
   ty = Y + 266;
   text(ctx, 'PEAK SEEN', tx, ty, { size: 12, weight: 800, color: PALETTE.amber });
-  text(ctx, `?${ledger.peak}%`, X + 438, ty, { size: 13, weight: 800, mono: true, color: ledger.peak <= GRADE.ghostPeak ? PALETTE.green : ledger.peak <= GRADE.aPeak ? PALETTE.amber : PALETTE.red, align: 'right' });
+  text(ctx, `${ledger.peak}%`, X + 438, ty, {
+    size: 13, weight: 800, mono: true,
+    color: ledger.peak <= GRADE.ghostPeak ? PALETTE.green : ledger.peak <= GRADE.aPeak ? PALETTE.amber : PALETTE.red,
+    align: 'right',
+  });
   fillRR(ctx, tx, ty + 8, barW, 10, 5, '#0c1022', null);
   fillRR(ctx, tx, ty + 8, Math.max(6, barW * (ledger.peak / 100)), 10, 5, ledger.peak <= GRADE.ghostPeak ? PALETTE.green : ledger.peak <= GRADE.aPeak ? PALETTE.amber : PALETTE.red, null);
   const ghostX = tx + barW * (GRADE.ghostPeak / 100);
@@ -480,14 +590,18 @@ export function drawGrade(ctx, view) {
   text(ctx, `GHOST line ${GRADE.ghostPeak}%`, ghostX, ty + 34, { size: 12, weight: 700, color: PALETTE.text, align: 'center' });
   text(ctx, '100% = alarm', tx + barW, ty + 34, { size: 12, weight: 600, color: PALETTE.dim, align: 'right' });
 
-  // Tolls.
   ty = Y + 328;
   text(ctx, 'TOLLS', tx, ty, { size: 12, weight: 800, color: PALETTE.amber });
-  text(ctx, money(ledger.tolls), X + 438, ty, { size: 13, weight: 800, mono: true, color: ledger.tolls > 0 ? PALETTE.amber : PALETTE.muted, align: 'right' });
-  text(ctx, `prices: WAIT ${money(PRICES.wait)} · DASH ${money(PRICES.dash)} · COIN ${money(PRICES.coin)} · BRAKE free once`, tx, ty + 18, { size: 12, weight: 600, color: PALETTE.muted });
-  text(ctx, `brake cord ${ledger.brakeUsed ? 'pulled' : 'unused'} · near miss ${ledger.nearMiss ? ledger.nearMiss.text : 'none'}`, tx, ty + 34, { size: 12, weight: 600, color: PALETTE.muted });
+  text(ctx, money(ledger.tolls), X + 438, ty, {
+    size: 13, weight: 800, mono: true, color: ledger.tolls > 0 ? PALETTE.amber : PALETTE.muted, align: 'right',
+  });
+  text(ctx, `prices: WAIT ${money(PRICES.wait)} · DASH ${money(PRICES.dash)} · COIN ${money(PRICES.coin)} · BRAKE free once`, tx, ty + 18, {
+    size: 12, weight: 600, color: PALETTE.muted,
+  });
+  text(ctx, `brake cord ${ledger.brakeUsed ? 'pulled' : 'unused'} · near miss ${ledger.nearMiss ? ledger.nearMiss.text : 'none'}`, tx, ty + 34, {
+    size: 12, weight: 600, color: PALETTE.muted,
+  });
 
-  // Medals.
   ty = Y + 388;
   for (let i = 0; i < MEDALS.length; i += 1) {
     const m = MEDALS[i];
@@ -498,15 +612,15 @@ export function drawGrade(ctx, view) {
     text(ctx, m.rule, mx + 9, ty + 36, { size: 12, weight: 600, color: earned ? PALETTE.text : PALETTE.dim });
   }
 
-  // Next level + buttons.
   const nextMeta = levelMeta(nextLevelIndex(ledger.levelIndex));
   text(ctx, `NEXT  L${nextMeta.id} · ${nextMeta.name.toUpperCase()}`, tx, Y + 466, { size: 13, weight: 800, color: PALETTE.text });
   pill(ctx, 'ENTER — NEXT LEVEL', tx, Y + 480, { fill: PALETTE.gold, stroke: '#fff0b8', color: '#2a1c04', size: 13, h: 32, padX: 16 });
   pill(ctx, 'R — RETRY', tx + 176, Y + 480, { fill: PALETTE.card, stroke: PALETTE.cardLine, color: PALETTE.text, size: 13, h: 32, padX: 14 });
   pill(ctx, 'A — ALMANAC', tx + 288, Y + 480, { fill: PALETTE.card, stroke: PALETTE.cardLine, color: PALETTE.text, size: 13, h: 32, padX: 14 });
-  text(ctx, `SAVE  cleared ${view.save ? countCleared(view.save) : 0}/${LEVEL_COUNT} · medals ${view.save ? countMedals(view.save) : 0}/${MEDAL_COUNT.toLocaleString('en-US')}`, tx, Y + 536, { size: 12, weight: 600, color: PALETTE.dim });
+  text(ctx, `SAVE  cleared ${view.save ? countCleared(view.save) : 0}/${LEVEL_COUNT} · medals ${view.save ? countMedals(view.save) : 0}/${MEDAL_COUNT.toLocaleString('en-US')}`, tx, Y + 536, {
+    size: 12, weight: 600, color: PALETTE.dim,
+  });
 
-  // Right column: route map + notes.
   const mx = X + 462;
   const mw = 368;
   text(ctx, 'ROUTE MAP', mx, Y + 84, { size: 12, weight: 800, color: PALETTE.amber });
@@ -515,7 +629,7 @@ export function drawGrade(ctx, view) {
   text(ctx, 'RUN NOTES', mx, Y + 330, { size: 12, weight: 800, color: PALETTE.amber });
   const notes = [
     `Time ${secs(ledger.time)} vs par ${secs(ledger.par)} — ${diff <= 0 ? `${secs(-diff)} under` : `${secs(diff)} over`}.`,
-    `Peak WARY ?${ledger.peak}% against the GHOST line of ${GRADE.ghostPeak}%.`,
+    `Peak WARY ${ledger.peak}% against the GHOST line of ${GRADE.ghostPeak}%.`,
     `Tolls ${money(ledger.tolls)} paid out of ${money(ledger.payout.gross)} gross.`,
     `Case: ${ledger.caseState === 'banked' ? 'banked, heat cleared' : ledger.caseState === 'carried' ? 'carried to the exit' : 'left on the table'}.`,
     `Brake cord ${ledger.brakeUsed ? 'pulled' : 'unused'}. Near miss: ${ledger.nearMiss ? ledger.nearMiss.text : 'none'}.`,
@@ -544,7 +658,9 @@ export function drawPause(ctx, view) {
   card(ctx, x, y, w, h, { fill: '#101426', stroke: PALETTE.cardLine, lineWidth: 2, r: 12 });
   text(ctx, 'PAUSED', x + w / 2, y + 52, { size: 30, weight: 800, color: PALETTE.gold, align: 'center' });
   const meta = state ? state.level.meta : levelMeta(0);
-  text(ctx, `L${meta.id} · ${meta.name} · CAR ${String(meta.carriage).padStart(2, '0')} · STOP ${meta.stop}/8`, x + w / 2, y + 78, { size: 13, weight: 700, color: PALETTE.muted, align: 'center' });
+  text(ctx, `L${meta.id} · ${meta.name} · CAR ${String(meta.carriage).padStart(2, '0')} · STOP ${meta.stop}/8`, x + w / 2, y + 78, {
+    size: 13, weight: 700, color: PALETTE.muted, align: 'center',
+  });
   const rows = [
     ['P / ESC', 'Resume the run'],
     ['R', 'Restart this level'],
@@ -555,5 +671,7 @@ export function drawPause(ctx, view) {
   for (let i = 0; i < rows.length; i += 1) {
     keyRow(ctx, rows[i][0], rows[i][1], x + 96, y + 122 + i * 28, w - 192);
   }
-  text(ctx, 'The train clock, patrols and WARY are frozen while paused.', x + w / 2, y + 286, { size: 12, weight: 600, color: PALETTE.dim, align: 'center' });
+  text(ctx, 'The train clock, patrols and WARY are frozen while paused.', x + w / 2, y + 286, {
+    size: 12, weight: 600, color: PALETTE.dim, align: 'center',
+  });
 }

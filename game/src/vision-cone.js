@@ -1,7 +1,8 @@
-// Vision cones: polygon geometry clipped by cover and the carriage floor, plus the line of
-// sight and close-cover hiding tests that decide whether a conductor can see the thief.
+// Vision cones: narrow raycast wedges clipped by walls, cover and the carriage floor, plus the
+// line-of-sight and close-cover hiding tests that decide whether a conductor can see the thief.
 import { GUARD, LAYOUT } from './config.js';
 import { clamp, dist, segmentRectHit, rayRectDistance, angleDiff } from './geometry.js';
+import { WALLS, wallBlocks, rayWallDistance } from './maze.js';
 
 function inflate(rect, pad) {
   return { x: rect.x - pad, y: rect.y - pad, w: rect.w + pad * 2, h: rect.h + pad * 2 };
@@ -42,7 +43,7 @@ export function floorRayExit(ox, oy, dx, dy, floor) {
   return Math.max(0, t);
 }
 
-export function conePolygon(guard, covers, rays = 18) {
+export function conePolygon(guard, covers, walls = WALLS, rays = 28) {
   const half = guard.halfAngleNow ?? guard.halfAngle;
   const range = guard.rangeNow ?? guard.range;
   const floor = LAYOUT.floor;
@@ -52,6 +53,7 @@ export function conePolygon(guard, covers, rays = 18) {
     const dx = Math.cos(a);
     const dy = Math.sin(a);
     let t = Math.min(range, floorRayExit(guard.x, guard.y, dx, dy, floor));
+    t = Math.min(t, rayWallDistance(guard.x, guard.y, dx, dy, t, walls));
     for (let j = 0; j < covers.length; j += 1) {
       const hit = rayRectDistance(guard.x, guard.y, dx, dy, covers[j], t);
       if (hit < t) t = hit;
@@ -61,10 +63,11 @@ export function conePolygon(guard, covers, rays = 18) {
   return pts;
 }
 
-export function guardSeesPoint(guard, px, py, covers) {
+export function guardSeesPoint(guard, px, py, covers, walls = WALLS) {
   const d = dist(guard.x, guard.y, px, py);
   if (guard.visionOff) return { seen: false, dist: d, bump: false };
-  const bump = d <= GUARD.bumpRange;
+  if (wallBlocks(guard.x, guard.y, px, py, walls)) return { seen: false, dist: d, bump: false };
+  const bump = d <= (guard.bumpRange ?? GUARD.bumpRange);
   if (!bump) {
     if (d > (guard.rangeNow ?? guard.range)) return { seen: false, dist: d, bump: false };
     const a = Math.atan2(py - guard.y, px - guard.x);
@@ -73,4 +76,14 @@ export function guardSeesPoint(guard, px, py, covers) {
     if (coverConceals(px, py, guard.x, guard.y, covers)) return { seen: false, dist: d, bump: false };
   }
   return { seen: true, dist: d, bump };
+}
+
+export function coneArea(poly) {
+  let a = 0;
+  for (let i = 0; i < poly.length; i += 1) {
+    const [x1, y1] = poly[i];
+    const [x2, y2] = poly[(i + 1) % poly.length];
+    a += x1 * y2 - x2 * y1;
+  }
+  return Math.abs(a) * 0.5;
 }

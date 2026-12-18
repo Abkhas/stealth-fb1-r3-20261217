@@ -5,7 +5,11 @@ import { createLevel, COVER_SLOTS } from '../game/src/level-generator.js';
 import { runBot, runRushBot } from '../game/src/bot-solver.js';
 import { LEVEL_COUNT, MEDAL_COUNT, MEDALS_PER_LEVEL, CARRIAGE_COUNT, STOP_COUNT } from '../game/src/campaign.js';
 import { COVER_KIND_COUNT, COVER_KINDS } from '../game/src/cover-kinds.js';
-import { GUARD_ORDER } from '../game/src/config.js';
+import { GUARD_ORDER, CLOCK, LAYOUT } from '../game/src/config.js';
+import { patrolAt } from '../game/src/patrol.js';
+import { clockStateAt } from '../game/src/train-clock.js';
+import { conePolygon, coneArea } from '../game/src/vision-cone.js';
+import { wallArea } from '../game/src/maze.js';
 
 const levels = [];
 for (let i = 0; i < LEVEL_COUNT; i += 1) levels.push(createLevel(i));
@@ -18,16 +22,53 @@ let minCoversPerLevel = Infinity;
 let minCoverSide = Infinity;
 let minKindsPerLevel = Infinity;
 let guardCountOk = true;
+let mazeOk = true;
+let minWalls = Infinity;
+let minDoors = Infinity;
+let minRooms = Infinity;
+let minFill = Infinity;
+let worstConeArea = 0;
+let worstConeLevel = -1;
+const boardArea = LAYOUT.playfield.w * LAYOUT.playfield.h;
+const coneLimit = boardArea / 5;
+const wallsArea = wallArea();
 for (const lv of levels) {
   const kindsHere = new Set();
+  let coverArea = 0;
   for (const c of lv.covers) {
     kindIds.add(c.kindId);
     kindsHere.add(c.kindId);
     minCoverSide = Math.min(minCoverSide, c.w, c.h);
+    coverArea += c.w * c.h;
   }
   minCoversPerLevel = Math.min(minCoversPerLevel, lv.covers.length);
   minKindsPerLevel = Math.min(minKindsPerLevel, kindsHere.size);
   if (lv.guards.length !== GUARD_ORDER.length) guardCountOk = false;
+  minWalls = Math.min(minWalls, lv.walls.length);
+  minDoors = Math.min(minDoors, lv.doors.length);
+  minRooms = Math.min(minRooms, lv.rooms.length);
+  if (lv.walls.length < 20 || lv.doors.length !== 14 || lv.rooms.length !== 6) mazeOk = false;
+  minFill = Math.min(minFill, (wallsArea + coverArea) / boardArea);
+  for (let t = 0; t < 16; t += 0.4) {
+    const clock = clockStateAt(CLOCK.tunnel + t);
+    let area = 0;
+    for (const g of lv.guards) {
+      const pose = patrolAt(g.patrol, g.startOffset + t);
+      if (pose.visionOff) continue;
+      const probe = {
+        x: pose.x,
+        y: pose.y,
+        facing: pose.facing,
+        rangeNow: g.range * clock.rangeMul,
+        halfAngleNow: g.halfAngle + clock.angleAdd,
+      };
+      area += coneArea(conePolygon(probe, lv.covers, lv.walls));
+    }
+    if (area > worstConeArea) {
+      worstConeArea = area;
+      worstConeLevel = lv.index + 1;
+    }
+  }
 }
 const actualKinds = kindIds.size;
 const actualCarriages = new Set(levels.map((l) => l.carriage)).size;
@@ -46,6 +87,12 @@ const counts = {
   slotsPerLevel: COVER_SLOTS.length,
   catalogueKinds: COVER_KINDS.length,
   catalogueCount: COVER_KIND_COUNT,
+  maze: { walls: minWalls, doors: minDoors, rooms: minRooms, ok: mazeOk },
+  structureFillPct: Number((minFill * 100).toFixed(1)),
+  worstConeArea: Math.round(worstConeArea),
+  worstConeLevel,
+  coneLimit: Math.round(coneLimit),
+  coneOk: worstConeArea < coneLimit,
 };
 const countsOk =
   actualLevels === LEVEL_COUNT &&
@@ -57,9 +104,12 @@ const countsOk =
   actualStops === STOP_COUNT &&
   guardCountOk &&
   minCoversPerLevel === COVER_SLOTS.length &&
-  minCoversPerLevel >= 8 &&
-  minKindsPerLevel >= 3 &&
-  minCoverSide >= 36;
+  minCoversPerLevel >= 20 &&
+  minKindsPerLevel >= 7 &&
+  minCoverSide >= 36 &&
+  mazeOk &&
+  minFill >= 0.25 &&
+  worstConeArea < coneLimit;
 
 const t0 = performance.now();
 const results = [];

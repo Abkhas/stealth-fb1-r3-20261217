@@ -6,14 +6,13 @@ export const STEP = 1 / 60;
 export const VIEW = { width: 1024, height: 640 };
 
 export const LAYOUT = {
-  header: { x: 0, y: 0, w: 1024, h: 44 },
-  playfield: { x: 0, y: 48, w: 736, h: 452 },
-  floor: { x: 20, y: 96, w: 696, h: 392 },
-  rail: { x: 744, y: 48, w: 280, h: 452 },
-  nearMiss: { x: 8, y: 502, w: 1008, h: 28 },
-  arithmetic: { x: 8, y: 532, w: 1008, h: 36 },
-  controls: { x: 8, y: 568, w: 1008, h: 32 },
-  route: { x: 0, y: 600, w: 1024, h: 40 },
+  header: { x: 0, y: 0, w: 1024, h: 34 },
+  playfield: { x: 8, y: 34, w: 864, h: 452 },
+  floor: { x: 18, y: 44, w: 844, h: 432 },
+  rail: { x: 888, y: 34, w: 132, h: 566 },
+  nearMiss: { x: 8, y: 486, w: 864, h: 60 },
+  nextMove: { x: 8, y: 546, w: 864, h: 54 },
+  footer: { x: 0, y: 600, w: 1024, h: 40 },
 };
 
 export const CLOCK = {
@@ -55,9 +54,9 @@ export const GUARD = {
   investigateTime: 2.2,
   closeHide: 48,
   bumpRange: 34,
-  halfAngle: 34 * (Math.PI / 180),
-  range: 160,
-  detectRate: 46,
+  halfAngle: 21 * (Math.PI / 180),
+  range: 156,
+  detectRate: 140,
 };
 
 export const PRICES = {
@@ -86,8 +85,8 @@ export const GRADE = {
 };
 
 export const MEDALS = [
-  { id: 'ghost', name: 'GHOST', rule: 'peak WARY ≤ 60%' },
-  { id: 'swift', name: 'SWIFT', rule: 'time ≤ par' },
+  { id: 'ghost', name: 'GHOST', rule: 'peak WARY <= 60%' },
+  { id: 'swift', name: 'SWIFT', rule: 'time <= par' },
   { id: 'carry', name: 'CARRY', rule: 'exit carrying the case' },
 ];
 
@@ -100,27 +99,32 @@ export const PALETTE = {
   card: '#1a2038',
   cardLine: '#303a63',
   wall: '#1b2138',
+  wallDark: '#101424',
   wallTrim: '#2b3456',
-  wallLight: '#39456e',
-  floor: '#6b4f3a',
+  wallLight: '#4a5a8a',
+  wallBrass: '#c99a4a',
+  floor: '#7a5a42',
   floorDark: '#5b4231',
-  floorLight: '#7b5b43',
+  floorLight: '#8d6a4d',
   floorLine: '#4c3628',
-  aisle: '#7a5a42',
-  band: '#171a4a',
+  aisle: '#8a6a4e',
+  band: '#14184a',
   bandInner: '#23276a',
-  bandEdge: '#6f7cff',
-  cone: '#f01e28',
-  coneEdge: '#ff6b5e',
-  exit: '#18e06a',
-  exitDark: '#0a5a2c',
-  exitText: '#06240f',
+  bandEdge: '#7f8cff',
+  coneAmber: '#ffb020',
+  coneRed: '#ff2a2a',
+  coneEdge: '#fff6e0',
+  coneOutline: '#3a0a0a',
+  exit: '#1cf2b0',
+  exitBright: '#8affdd',
+  exitDark: '#063a2a',
+  exitText: '#04231a',
   gold: '#ffd24a',
   goldDark: '#9a6a12',
   goldSoft: '#f2c14e',
   text: '#f4efe2',
-  muted: '#a9b0c8',
-  dim: '#7f88a8',
+  muted: '#b8bfd6',
+  dim: '#8a94b4',
   teal: '#2fd6c9',
   red: '#ff4d4d',
   green: '#35e07f',
@@ -128,24 +132,26 @@ export const PALETTE = {
   nearMiss: '#3a1a22',
   nearMissLine: '#ff6b5e',
   footer: '#0f1324',
-  route: '#0b0e1c',
-  player: '#f4c27a',
+  player: '#ffd08a',
   playerDark: '#2a1a12',
-  scarf: '#2fd6c9',
+  playerOutline: '#ffffff',
+  scarf: '#22e0d0',
   ink: '#0b0d18',
   white: '#ffffff',
+  alarm: '#ff3b3b',
 };
 
 export const FONT = 'system-ui, "Segoe UI", Arial, sans-serif';
 export const MONO = '"Cascadia Mono", "Consolas", "Courier New", monospace';
+export const SERIF = 'Georgia, "Times New Roman", serif';
 
 export const GUARD_STYLE = {
-  mara: { name: 'MARA', coat: '#2b2f6b', trim: '#d9a441', skin: '#d9b08c', shape: 'tall', turnSign: 1, quirk: 'doze' },
-  ivo: { name: 'IVO', coat: '#27484a', trim: '#c9a24a', skin: '#c69a76', shape: 'broad', turnSign: 1, quirk: 'away' },
-  petr: { name: 'PETR', coat: '#4a3b2a', trim: '#b88a3a', skin: '#d0a57e', shape: 'hunched', turnSign: -1, quirk: 'turn' },
-  sana: { name: 'SANA', coat: '#4b2b52', trim: '#e0b04a', skin: '#d8ad8a', shape: 'slim', turnSign: 1, quirk: 'away' },
+  mara: { name: 'MARA', coat: '#2b3f8f', coatDark: '#1a2760', trim: '#ffd24a', skin: '#e0b58c', shape: 'tall', quirk: 'doze' },
+  ivo: { name: 'IVO', coat: '#1f6b5e', coatDark: '#12443b', trim: '#ffd24a', skin: '#d2a47c', shape: 'broad', quirk: 'away' },
+  petr: { name: 'PETR', coat: '#8a4f2a', coatDark: '#58301a', trim: '#ffcf6a', skin: '#d8ac84', shape: 'hunched', quirk: 'turn' },
+  sana: { name: 'SANA', coat: '#6a2f7a', coatDark: '#421b4d', trim: '#ffd24a', skin: '#e2b692', shape: 'slim', quirk: 'away' },
 };
 
 export const GUARD_ORDER = ['mara', 'ivo', 'petr', 'sana'];
 
-export const SAVE_KEY = 'night-train.save.v1';
+export const SAVE_KEY = 'night-train.save.v2';

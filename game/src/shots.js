@@ -3,10 +3,11 @@
 // the sheet is painted by hand.
 import { STEP } from './config.js';
 import { createLevel } from './level-generator.js';
-import { createSimulation, stepSimulation } from './simulation.js';
-import { runBot } from './bot-solver.js';
-import { demoProgress, recordResult } from './save.js';
+import { createSimulation, stepSimulation, refreshClock } from './simulation.js';
+import { demoProgress } from './save.js';
 import { dist } from './geometry.js';
+import { guardMemoryForecast } from './forecast.js';
+import { playerCoverState } from './player.js';
 
 const IDLE = { mx: 0, my: 0, actions: {} };
 
@@ -16,90 +17,129 @@ function advance(state, seconds) {
   return state;
 }
 
-// Cover: level 9 at t=3.25s. Tunnel band [536,704] covers the thief at (630,164) and the case
-// at (676,172); Mara dozes at (440,174); Sana's up-cone is clipped by the right cover.
+function guardOf(state, id) {
+  return state.guards.find((g) => g.id === id);
+}
+
+function place(state, x, y, facing) {
+  state.player.x = x;
+  state.player.y = y;
+  if (facing !== undefined) state.player.facing = facing;
+}
+
+// Cover: level 9 (Brass Sleeper, par 21.5s). Petr has just lost the thief at 76% (near-miss
+// plate + cooling readout), Ivo is cooling at 15% after a brief glimpse, Mara is dozing and
+// Sana is patrolling. The thief stands in cover beside the cot in the Dining Car, in the dark
+// band, one step from the jewel case.
 export function buildCoverView() {
   const level = createLevel(8);
   const state = createSimulation(level);
-  advance(state, 3.25);
-  state.player.x = 630;
-  state.player.y = 164;
-  state.player.facing = 0.35;
-  advance(state, 3 * STEP);
-  const ghost = [
-    { x: 622, y: 206 },
-    { x: 612, y: 270 },
-    { x: 604, y: 340 },
-    { x: 604, y: 400 },
-    { x: 630, y: 452 },
-  ];
-  return { screen: 'play', state, save: demoProgress(), ghost, lastCue: 'click', paused: false };
-}
+  advance(state, 20.5);
+  state.clockTime = 32.0;
+  refreshClock(state);
 
-// Recovery: level 1. Wait for Petr to walk left along the bottom aisle, stand 104px in front of
-// him until WARY reaches 58%, then step back to the start mark so he loses the thief and the
-// near-miss strip fires while his suspicion cools.
-export function buildRecoveryView() {
-  const level = createLevel(0);
-  const state = createSimulation(level);
-  let placed = false;
-  for (let i = 0; i < 60 * 30 && !placed; i += 1) {
+  const petr = guardOf(state, 'petr');
+  place(state, 415, 378, Math.PI);
+  let guard = 0;
+  while (petr.suspicion < 76 && guard < 60) {
     stepSimulation(state, IDLE, STEP);
-    const g = state.guards.find((q) => q.id === 'petr');
-    if (g.state === 'patrol' && g.facing > 2.5 && g.x > 410 && g.x < 445) {
-      state.player.x = g.x - 104;
-      state.player.y = g.y;
-      state.player.facing = 0;
-      placed = true;
-    }
+    guard += 1;
   }
-  for (let i = 0; i < 60 * 10 && state.waryPct < 58; i += 1) stepSimulation(state, IDLE, STEP);
-  state.player.x = level.start.x;
-  state.player.y = level.start.y;
-  state.player.facing = 0;
-  for (let i = 0; i < 3; i += 1) stepSimulation(state, IDLE, STEP);
+  const caseFacing = Math.atan2(level.casePos.y - 152, level.casePos.x - 722);
+  place(state, 722, 152, caseFacing);
+  stepSimulation(state, IDLE, STEP);
+
+  const ivo = guardOf(state, 'ivo');
+  place(state, 298, ivo.y + 52, -Math.PI / 2);
+  let glimpse = 0;
+  while (ivo.suspicion < 15 && glimpse < 20) {
+    stepSimulation(state, IDLE, STEP);
+    glimpse += 1;
+  }
+  place(state, 722, 152, caseFacing);
+  stepSimulation(state, IDLE, STEP);
+
   return { screen: 'play', state, save: demoProgress(), ghost: null, lastCue: 'nearmiss', paused: false };
 }
 
+// Almanac proof: level 23 (Cinder Sleeper, par 30.5s). At t=8.0s the thief stands in the left
+// passage just north of Ivo while Ivo looks away at the south end; the forecast plate reads
+// Ivo's next turn (NORTH), the seconds he looks away and the WARY after one 0.08s glimpse.
 export function buildAlmanacView() {
-  return { screen: 'almanac', save: demoProgress(), almanacIndex: 23 };
+  const level = createLevel(22);
+  const state = createSimulation(level);
+  advance(state, 8.0 - STEP);
+  place(state, 298, 360, -Math.PI / 2);
+  stepSimulation(state, IDLE, STEP);
+  return { screen: 'almanac', save: demoProgress(), almanacIndex: 22, state };
 }
 
-// Grade: level 2, beaten by the real bot (S grade, 15.8s against a 23.0s par, peak ?0%).
-export function buildGradeView() {
-  const level = createLevel(1);
-  const run = runBot(level);
-  const save = demoProgress();
-  recordResult(save, run.result);
-  return { screen: 'grade', state: run.state, ledger: run.result, save, lastLevel: 1 };
+// Alarm proof: level 30 (Dusk Sleeper, par 29.0s). The thief carries the case toward the rear
+// door and Sana, pausing at the Cabin end of her loop, sees the thief at 100%: alarm, loss
+// $1,710, tolls $18 already paid, net -$18.
+export function buildAlarmView() {
+  const level = createLevel(29);
+  const state = createSimulation(level);
+  advance(state, 6.5);
+  state.player.caseState = 'carried';
+  state.tolls = 18;
+  place(state, 744, 378, Math.PI);
+  let steps = 0;
+  while (state.status === 'play' && steps < 60) {
+    stepSimulation(state, IDLE, STEP);
+    steps += 1;
+  }
+  return { screen: 'play', state, save: demoProgress(), ghost: null, lastCue: 'caught', paused: false };
+}
+
+export function buildTitleView(coverState) {
+  return { screen: 'title', demoState: coverState || buildCoverView().state, lastLevel: 8, helpOpen: false };
 }
 
 export function buildShots() {
+  const cover = buildCoverView();
   return {
-    cover: buildCoverView(),
-    recovery: buildRecoveryView(),
-    almanac: buildAlmanacView(),
-    grade: buildGradeView(),
+    cover,
+    recovery: buildAlmanacView(),
+    alarm: buildAlarmView(),
+    title: buildTitleView(cover.state),
   };
 }
 
 export function shotFacts(view) {
+  if (view.screen === 'almanac') {
+    const s = view.state;
+    const fc = s ? guardMemoryForecast(s) : null;
+    return {
+      screen: 'almanac',
+      level: s ? s.level.index + 1 : null,
+      t: s ? +s.time.toFixed(2) : null,
+      forecast: fc ? { name: fc.name, dir: fc.dir, looksAway: +fc.looksAway.toFixed(2), seenAfter: fc.seenAfter, willSee: fc.willSee } : null,
+      cover: s ? playerCoverState(s).inCover : null,
+      guards: s ? s.guards.map((g) => `${g.id}:${g.state}@${Math.round(g.x)},${Math.round(g.y)}:${g.facing.toFixed(2)}:${g.displayPct}%`) : [],
+    };
+  }
   if (view.screen !== 'play') return { screen: view.screen };
   const s = view.state;
   return {
     screen: view.screen,
     level: s.level.index + 1,
     t: +s.time.toFixed(2),
+    status: s.status,
     clock: s.clock.mode,
     band: [Math.round(s.clock.x), Math.round(s.clock.x2)],
     player: [Math.round(s.player.x), Math.round(s.player.y)],
+    caseState: s.player.caseState,
     inBand: s.inBand,
+    inCover: playerCoverState(s).inCover,
     canBank: s.canBank,
     caseDist: +dist(s.player.x, s.player.y, s.level.casePos.x, s.level.casePos.y).toFixed(1),
     wary: s.waryPct,
     peak: s.peak,
+    tolls: s.tolls,
     cooling: +s.cooling.toFixed(1),
     nearMiss: s.nearMiss ? s.nearMiss.text : null,
-    guards: s.guards.map((g) => `${g.id}:${g.displayState}@${Math.round(g.x)},${Math.round(g.y)}:${g.facing.toFixed(2)}:${g.displayPct}%:seen=${g.seen}`),
+    caughtBy: s.caughtBy,
+    guards: s.guards.map((g) => `${g.id}:${g.displayState}@${Math.round(g.x)},${Math.round(g.y)}:${g.facing.toFixed(2)}:${g.displayPct}%:left=${g.displayLeft.toFixed(2)}:seen=${g.seen}`),
   };
 }

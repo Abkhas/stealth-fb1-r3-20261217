@@ -2,8 +2,8 @@
 // turns them toward the next leg. The turn always sweeps through the carriage interior, so
 // every turnaround fans the cone across the floor: pause (0.4 s quick turn), doze (asleep,
 // wakes and turns in the last 0.4 s), away (looks at the wall, turns back in the last 0.4 s)
-// and turn (slow 2.3 rad sweep). patrolAt is pure in time, so the renderer, the bot's
-// lookahead and the cover staging all read the same schedule.
+// and turn (slow full sweep across the hold). patrolAt is pure in time, so the renderer, the
+// bot's lookahead and the cover staging all read the same schedule.
 import { clamp, dist, lerp } from './geometry.js';
 
 const TAU = Math.PI * 2;
@@ -80,10 +80,27 @@ function holdPose(leg, p, left) {
   }
   if (s.quirk === 'turn') {
     const dir = s.turnSign ?? leg.turnDir ?? 1;
-    const facing = leg.incomingFacing + dir * Math.sin(Math.PI * p) * 2.3;
+    const total = sweepTotal(leg.incomingFacing, leg.outgoingFacing, dir);
+    const facing = leg.incomingFacing + dir * total * p;
     return { ...base, facing, state: 'turn', visionOff: false };
   }
   return { ...base, facing: sweep(leg.incomingFacing, leg.outgoingFacing), state: 'pause', visionOff: false };
+}
+
+// The facing of the next walking leg after the current hold or move. Used by the guard memory
+// forecast plate to name the direction the conductor will look next.
+export function patrolNextFacing(patrol, time) {
+  const t = ((time % patrol.period) + patrol.period) % patrol.period;
+  const legs = patrol.legs;
+  let idx = legs.length - 1;
+  for (let i = 0; i < legs.length; i += 1) {
+    if (t < legs[i].start + legs[i].dur) { idx = i; break; }
+  }
+  for (let step = 0; step < legs.length; step += 1) {
+    const leg = legs[(idx + step) % legs.length];
+    if (leg.type === 'move') return leg.facing;
+  }
+  return 0;
 }
 
 export function patrolAt(patrol, time) {

@@ -1,114 +1,95 @@
-// Level generator: one level index (0..383) becomes a playable carriage. The 8 cover slots get
-// 8 kinds from the 20-kind catalogue (the centre slot always shows the level's featured kind,
-// (index*7) mod 20, so every kind appears across the campaign), and the 4 conductors get
+// Level generator: one level index (0..383) becomes a playable walled carriage. The 20 cover
+// slots get 20 kinds from the catalogue (the feature slot always shows the level's featured
+// kind, (index*7) mod 20, so every kind appears across the campaign), and the 4 conductors get
 // stop-specific routes, speeds, cone ranges and a start offset that leaves the thief a fair
-// opening window at the start mark.
+// opening window at the start mark in the Mail Car.
 import { GUARD, GUARD_STYLE, GUARD_ORDER, CLOCK } from './config.js';
 import { COVER_KINDS, COVER_KIND_COUNT } from './cover-kinds.js';
-import { levelMeta, STOP_COUNT } from './campaign.js';
+import { levelMeta, STOP_COUNT, CARRIAGE_COUNT } from './campaign.js';
 import { createRandom, hash01 } from './random.js';
 import { createPatrol, patrolAt } from './patrol.js';
 import { guardSeesPoint } from './vision-cone.js';
-import { dist } from './geometry.js';
+import { WALLS, ROOMS, DOORS, COVER_SLOTS as MAZE_COVER_SLOTS } from './maze.js';
 
-export const START = { x: 56, y: 300 };
-export const EXIT_RECT = { x: 622, y: 432, w: 92, h: 52 };
-export const EXIT_CENTER = { x: 668, y: 458 };
-export const CASE_POS = { x: 676, y: 172 };
+export const START = { x: 56, y: 436 };
+export const EXIT_RECT = { x: 774, y: 332, w: 84, h: 132 };
+export const EXIT_CENTER = { x: 816, y: 398 };
+export const CASE_POS = { x: 760, y: 128 };
 export const CASE_RADIUS = 28;
 
-// Guard lines: Ivo walks the left aisle (x=140), Sana the right aisle (x=620), Mara the top
-// aisle (y=174) and Petr the bottom aisle (y=420). Their turnarounds sweep inward, so the
-// cones fan across the cover field.
+export const COVER_SLOTS = MAZE_COVER_SLOTS;
+export const FEATURE_SLOT = 0;
+
 export const GUARD_LINES = {
-  ivo: { x: 140, y0: 140, y1: 448 },
-  sana: { x: 700, y0: 140, y1: 448 },
-  mara: { y: 174, x0: 180, x1: 440 },
-  petr: { y: 420, x0: 180, x1: 560 },
+  mara: { y: 261 },
+  ivo: { x: 298 },
+  petr: { y: 378 },
+  sana: { x: 600, a: { x: 700, y: 148 }, d: { x: 700, y: 378 } },
 };
 
-// Eight cover slots: six 84x84 blocks in a 3x2 field (66 px aisles between columns, a 44 px
-// aisle between rows) plus two outer hides (top-left corner, right-strip hide). Every slot is
-// clear of the guard lines and of the start, case and exit.
-export const COVER_SLOTS = [
-  { x: 180, y: 192, maxW: 84, maxH: 84 },
-  { x: 330, y: 192, maxW: 84, maxH: 84 },
-  { x: 480, y: 150, maxW: 84, maxH: 96 },
-  { x: 180, y: 320, maxW: 84, maxH: 84 },
-  { x: 330, y: 320, maxW: 84, maxH: 84 },
-  { x: 480, y: 320, maxW: 84, maxH: 84 },
-  { x: 40, y: 104, maxW: 72, maxH: 56 },
-  { x: 644, y: 318, maxW: 52, maxH: 56 },
-  { x: 104, y: 416, maxW: 72, maxH: 40 },
-];
-
-export const FEATURE_SLOT = 4;
-
-// Per stop: [nearEnd, farEnd, flipped] for each conductor's corridor.
-const STOP_ROUTES = [
-  { mara: [200, 440, 0], ivo: [160, 430, 0], petr: [200, 540, 0], sana: [160, 430, 0] },
-  { mara: [200, 440, 0], ivo: [160, 430, 0], petr: [200, 540, 1], sana: [160, 430, 1] },
-  { mara: [220, 440, 1], ivo: [150, 440, 0], petr: [220, 520, 0], sana: [150, 440, 0] },
-  { mara: [200, 440, 0], ivo: [160, 440, 1], petr: [200, 540, 1], sana: [160, 430, 0] },
-  { mara: [190, 440, 0], ivo: [160, 440, 0], petr: [190, 550, 0], sana: [150, 440, 1] },
-  { mara: [200, 440, 1], ivo: [150, 430, 0], petr: [200, 540, 0], sana: [160, 430, 1] },
-  { mara: [210, 440, 0], ivo: [170, 430, 1], petr: [210, 530, 0], sana: [160, 440, 0] },
-  { mara: [190, 440, 1], ivo: [150, 440, 0], petr: [180, 550, 1], sana: [150, 440, 0] },
-];
-
-const GUARD_BASE = {
-  mara: { speed: 54, range: 220, detectRate: 140 },
-  ivo: { speed: 48, range: 216, detectRate: 140 },
-  petr: { speed: 50, range: 218, detectRate: 140 },
-  sana: { speed: 52, range: 232, detectRate: 140 },
-};
-
-function guardWaypoints(id, route) {
-  const [a, b, flip] = route;
-  // turnDir is chosen so each turnaround sweeps inward across the carriage: top corridor
-  // (mara) left end -1 / right end +1; bottom (petr) left +1 / right -1; left wall (ivo)
-  // top +1 / bottom -1; right wall (sana) top -1 / bottom +1.
-  const L = GUARD_LINES;
+function guardWaypoints(id, stop, flip) {
+  const k = (stop - 1) % 4;
   if (id === 'mara') {
-    const A = { x: a, y: L.mara.y, hold: 0.4, turnDir: -1 };
-    const B = { x: b, y: L.mara.y, hold: 1.8, quirk: 'doze', turnDir: -1 };
+    const A = { x: 88 + k * 4, y: 261, hold: 0.4, turnDir: -1 };
+    const B = { x: 692 + (k % 3) * 4, y: 261, hold: 1.8, quirk: 'doze', turnDir: -1 };
     return flip ? [B, A] : [A, B];
   }
   if (id === 'ivo') {
-    const A = { x: L.ivo.x, y: a, hold: 0.4, quirk: 'away', awayFacing: -Math.PI / 2, turnDir: 1 };
-    const B = { x: L.ivo.x, y: b, hold: 1.4, quirk: 'away', awayFacing: Math.PI, turnDir: -1 };
+    const A = { x: 298, y: 92 + k * 4, hold: 0.4, quirk: 'away', awayFacing: -Math.PI / 2, turnDir: 1 };
+    const B = { x: 298, y: 416 + k * 4, hold: 1.4, quirk: 'away', awayFacing: Math.PI / 2, turnDir: -1 };
     return flip ? [B, A] : [A, B];
   }
   if (id === 'petr') {
-    const A = { x: a, y: L.petr.y, hold: 0.4, turnDir: -1 };
-    const B = { x: b, y: L.petr.y, hold: 1.4, quirk: 'turn', turnSign: 1, turnDir: 1 };
+    const A = { x: 80 + k * 4, y: 378, hold: 0.4, turnDir: -1 };
+    const B = { x: 528 + k * 4, y: 378, hold: 1.4, quirk: 'turn', turnSign: 1, turnDir: 1 };
     return flip ? [B, A] : [A, B];
   }
-  // Sana turns toward the wall (outward) at both ends, so her turnarounds do not fan
-  // across the carriage; her threat is the walk itself, along the right-hand aisle.
-  const A = { x: L.sana.x, y: a, hold: 0.4, quirk: 'away', awayFacing: -Math.PI / 2, turnDir: 1 };
-  const B = { x: L.sana.x, y: b, hold: 1.4, quirk: 'away', awayFacing: 0, turnDir: -1 };
-  return flip ? [B, A] : [A, B];
+  // Sana loops Dining Car -> V2 -> Conductor Cabin -> V2 -> Dining Car. At A she faces east
+  // over the jewel case; at D she faces east over the EXIT gate.
+  const ax = 696 + (k % 3) * 2;
+  const dx = 696 + ((k + 1) % 3) * 2;
+  const bx = 598 + (k % 3) * 2;
+  const holdA = 1.0 + (k % 3) * 0.1;
+  const holdD = 1.2 + ((k + 1) % 3) * 0.1;
+  const A = { x: ax, y: 148, hold: holdA, turnDir: 1 };
+  const B = { x: bx, y: 148, hold: 0.25, turnDir: -1 };
+  const C = { x: bx, y: 378, hold: 0.25, turnDir: -1 };
+  const D = { x: dx, y: 378, hold: holdD, turnDir: 1 };
+  const C2 = { x: bx, y: 378, hold: 0.25, turnDir: 1 };
+  const B2 = { x: bx, y: 148, hold: 0.25, turnDir: 1 };
+  return [A, B, C, D, C2, B2];
 }
 
+const GUARD_BASE = {
+  mara: { speed: 54, range: 152, detectRate: 140 },
+  ivo: { speed: 48, range: 150, detectRate: 140 },
+  petr: { speed: 50, range: 152, detectRate: 140 },
+  sana: { speed: 52, range: 156, detectRate: 140 },
+};
+
 function fits(kind, slot) {
-  return kind.w <= slot.maxW && kind.h <= slot.maxH;
+  return kind.w <= slot.w && kind.h <= slot.h;
 }
 
 function placeCover(slot, kind, slotIndex) {
-  const x = slot.x + Math.floor((slot.maxW - kind.w) / 2);
-  const y = slot.y + Math.floor((slot.maxH - kind.h) / 2);
+  // Scale the furniture to fill its slot (1 px inset) so the carriage reads dense.
+  const scale = Math.max(1, Math.min((slot.w - 2) / kind.w, (slot.h - 2) / kind.h));
+  const w = Math.round(kind.w * scale);
+  const h = Math.round(kind.h * scale);
+  const x = slot.x + Math.floor((slot.w - w) / 2);
+  const y = slot.y + Math.floor((slot.h - h) / 2);
   return {
     x,
     y,
-    w: kind.w,
-    h: kind.h,
+    w,
+    h,
     kindId: kind.id,
     label: kind.label,
     color: kind.color,
     trim: kind.trim,
     motif: kind.motif,
     slot: slotIndex,
+    room: slot.room,
   };
 }
 
@@ -129,7 +110,7 @@ export function buildCovers(index) {
       const pool = COVER_KINDS.filter((k) => fits(k, slot));
       const rnd = createRandom((Math.imul(index + 1, 2654435761) ^ Math.imul(s + 3, 40503)) >>> 0);
       kind = null;
-      for (let attempt = 0; attempt < 12; attempt += 1) {
+      for (let attempt = 0; attempt < 16; attempt += 1) {
         const pick = pool[Math.floor(rnd() * pool.length) % pool.length];
         if (!used.has(pick.id)) {
           kind = pick;
@@ -147,16 +128,16 @@ export function buildCovers(index) {
 function chooseOffset(index, guardIndex, patrol, probe, covers) {
   // Try seeded offsets until the start mark stays unseen and clear for the first 2.5 s.
   const base = hash01(index + 1, guardIndex + 1, 101);
-  for (let attempt = 0; attempt < 48; attempt += 1) {
-    const off = ((base + attempt / 48) % 1) * patrol.period;
+  for (let attempt = 0; attempt < 96; attempt += 1) {
+    const off = ((base + attempt / 96) % 1) * patrol.period;
     let ok = true;
     // Sample finely and use the station-lit reach so turn sweeps cannot clip the start mark.
     const range = probe.range * CLOCK.stationRangeMul;
     const halfAngle = probe.halfAngle + CLOCK.stationAngleAdd;
-    for (let t = 0; t <= 2.5 + 1e-6; t += 0.05) {
+    for (let t = 0; t <= 2.5 + 1e-6; t += 0.04) {
       const p = patrolAt(patrol, off + t);
       const g = { x: p.x, y: p.y, facing: p.facing, range, halfAngle, visionOff: p.visionOff };
-      const look = guardSeesPoint(g, START.x, START.y, covers);
+      const look = guardSeesPoint(g, START.x, START.y, covers, WALLS);
       if (look.seen || look.dist < 96) {
         ok = false;
         break;
@@ -171,18 +152,18 @@ export function createLevel(index) {
   const meta = levelMeta(index);
   const { carriage, stop } = meta;
   const covers = buildCovers(index);
-  const routes = STOP_ROUTES[(stop - 1) % STOP_ROUTES.length];
-  const stopScale = 1 + (stop - 1) * 0.012;
-  const carScale = 1 + (carriage - 1) * 0.001;
+  const stopScale = 1 + (stop - 1) * 0.008;
+  const carScale = 1 + (carriage - 1) * 0.0005;
 
   const guards = GUARD_ORDER.map((id, gi) => {
     const base = GUARD_BASE[id];
     const style = GUARD_STYLE[id];
-    const waypoints = guardWaypoints(id, routes[id]);
+    const flip = id === 'sana' ? false : ((stop + gi + carriage) % 2 === 1);
+    const waypoints = guardWaypoints(id, stop, flip);
     const speed = base.speed * stopScale * carScale;
-    const range = base.range + stop * 1.5 + (carriage % 6) * 1.2;
-    const detectRate = base.detectRate + stop * 0.9 + (carriage % 8) * 0.35;
-    const halfAngle = GUARD.halfAngle + (stop >= 5 ? 1.5 * (Math.PI / 180) : 0);
+    const range = base.range + stop * 0.8 + (carriage % 6) * 0.5;
+    const detectRate = base.detectRate + stop * 0.8 + (carriage % 8) * 0.3;
+    const halfAngle = GUARD.halfAngle + (stop >= 5 ? 1.2 * (Math.PI / 180) : 0);
     const patrol = createPatrol({ waypoints, speed });
     const startOffset = chooseOffset(index, gi, patrol, { range, halfAngle }, covers);
     return {
@@ -196,7 +177,7 @@ export function createLevel(index) {
       halfAngle,
       detectRate,
       startOffset,
-      corridor: id === 'mara' ? 'top' : id === 'ivo' ? 'left' : id === 'petr' ? 'bottom' : 'right',
+      corridor: id === 'mara' ? 'central' : id === 'ivo' ? 'v1' : id === 'petr' ? 'bottom' : 'dining-cabin',
     };
   });
 
@@ -212,6 +193,9 @@ export function createLevel(index) {
     code: meta.code,
     par: 20 + stop * 1.5,
     covers,
+    walls: WALLS,
+    rooms: ROOMS,
+    doors: DOORS,
     guards,
     start: START,
     exitRect: EXIT_RECT,
@@ -221,6 +205,7 @@ export function createLevel(index) {
     coverSlots: COVER_SLOTS.length,
     coverKindCount: COVER_KIND_COUNT,
     stopCount: STOP_COUNT,
+    carriageCount: CARRIAGE_COUNT,
   };
 }
 

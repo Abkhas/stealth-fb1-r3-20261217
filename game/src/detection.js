@@ -9,6 +9,7 @@ import { guardSeesPoint } from './vision-cone.js';
 export function updateDetection(state, dt) {
   const { player, guards, clock } = state;
   const covers = state.level.covers;
+  const walls = state.level.walls || [];
   const inBand = player.x >= clock.x && player.x <= clock.x2;
   const carrying = player.caseState === 'carried';
   const cool = GUARD.coolRate * (inBand ? 1.25 : 1);
@@ -16,7 +17,7 @@ export function updateDetection(state, dt) {
 
   for (let i = 0; i < guards.length; i += 1) {
     const g = guards[i];
-    const look = guardSeesPoint(g, player.x, player.y, covers);
+    const look = guardSeesPoint(g, player.x, player.y, covers, walls);
     g.seen = look.seen;
     g.seenDist = look.dist;
     g.wasSeen = g.seenPrev === true;
@@ -48,6 +49,11 @@ export function updateDetection(state, dt) {
         state.status = 'caught';
         state.caughtBy = g.id;
         state.events.push('caught');
+        g.investigateLeft = GUARD.investigateTime;
+        g.investigateFacing = Math.atan2(player.y - g.y, player.x - g.x);
+        g.state = 'investigate';
+        g.stateLeft = GUARD.investigateTime;
+        g.stateTotal = GUARD.investigateTime;
       }
     } else {
       if (carrying && g.suspicion < 40) g.suspicion = Math.min(40, g.suspicion + PLAYER.carryHeatPerSecond * dt);
@@ -62,7 +68,9 @@ export function updateDetection(state, dt) {
         guard: g.id,
         name: g.name,
         pct: Math.round(g.suspicion),
-        text: `${g.name} lost you at ?${Math.round(g.suspicion)}%`,
+        suspicion: g.suspicion,
+        cool,
+        text: `${g.name} lost you at ${Math.round(g.suspicion)}%`,
         time: state.time,
       };
       state.events.push('nearmiss');

@@ -10,69 +10,94 @@ import { guardSeesPoint } from './vision-cone.js';
 import { playerBlocked } from './player.js';
 import { dist, clamp } from './geometry.js';
 
-// Patrol windows the route waits for. Sana (east line) sweeps the right-hand pockets: the
-// case pocket is safe while she walks south (away from it) or holds at the top, and the exit
-// pocket is safe while she walks north (away from it) or holds at the bottom.
-function sanaPhase(state) {
-  const g = state.guards[3];
-  const p = patrolAt(g.patrol, g.patrolTime);
-  if (p.state === 'patrol') return Math.sin(p.facing) > 0.5 ? 'south' : 'north';
-  return p.y < 300 ? 'top' : 'bottom';
-}
-
-function sanaPocketOpen(state) {
-  const g = state.guards[3];
-  return sanaPhase(state) === 'south' && g.y <= 230;
-}
-
-// Ivo's line crosses the first leg. Cross behind him once he is in the south half walking
-// south, or while he holds and turns at his bottom end.
-function ivoCrossOpen(state) {
-  const g = state.guards[1];
-  if (g.state === 'patrol') return Math.sin(g.facing) > 0.5 && g.y > 300;
-  return g.y > 400;
-}
-
-// The exit run is a 2.6 s dash from the waiting pocket at (447,298) to the exit strip.
-// Sana must be walking north (away), holding at the bottom, at the top with a full climb
-// ahead, or still low on a southward walk. Petr must be walking west, or still near his
-// west end: his east-end hold and southward sweep both cover the exit strip.
-function exitRunOpen(state) {
-  const s = state.guards[3];
-  if (s.state === 'patrol') {
-    const north = Math.sin(s.facing) < -0.3;
-    if (!north && s.y < 385) return false;
-  } else if (s.y > 175 && s.y < 420) {
-    return false;
-  }
+// Patrol windows the route waits for. Each gate reads the same conductor state the player
+// sees. Petr crosses the Mail Car floor; Mara crosses the central passage; Ivo walks V1;
+// Sana loops Dining Car -> V2 -> Conductor Cabin.
+function petrClear(state) {
   const p = state.guards[2];
-  if (p.state === 'patrol') return Math.cos(p.facing) < -0.3 || p.x < 235;
-  return p.x < 235;
+  return p.state === 'patrol' && Math.cos(p.facing) > 0.3 && p.x > 170;
+}
+
+function maraClear138(state) {
+  const m = state.guards[0];
+  // Crossing y=261 at x=138 takes about 1.2 s, so Mara at x>440 is far enough even when
+  // she is walking west; east of 330 she only matters if she is not facing west.
+  if (m.x > 440) return true;
+  if (m.x > 330 && Math.cos(m.facing) > -0.3) return true;
+  return false;
+}
+
+// Wait in the Mail Car pocket behind the crate until Petr walks east past the crossing and
+// Mara is far east too, then cross both lines in one go.
+function mailClear(state) {
+  return petrClear(state) && maraClear138(state);
+}
+
+function ivoClear(state) {
+  const g = state.guards[1];
+  if (g.y > 240 && g.state === 'patrol' && Math.sin(g.facing) > 0.3 && g.y > 140) return true;
+  if (g.y > 240 && g.visionOff) return true;
+  return false;
+}
+
+// Only enter the dining room once Sana has left B and is walking south down V2, clear of the
+// V2 crossing at (600, 128).
+function sanaClearDining(state) {
+  const s = state.guards[3];
+  return s.state === 'patrol' && Math.sin(s.facing) > 0.3 && s.y > 170;
+}
+
+function maraClear738(state) {
+  const m = state.guards[0];
+  if (m.x < 520) return true;
+  if (m.state === 'doze') return true;
+  return Math.cos(m.facing) < -0.3;
+}
+
+function sanaExitClear(state) {
+  const s = state.guards[3];
+  if (s.y < 260) return true;
+  if (s.state === 'patrol' && Math.sin(s.facing) < -0.3 && s.y < 340) return true;
+  if (s.y > 330 && Math.cos(s.facing) < -0.3) return true;
+  return false;
+}
+
+function exitGate(state) {
+  return maraClear738(state) && sanaExitClear(state);
 }
 
 export const BOT_ROUTE = [
-  { x: 56, y: 300 },
-  { x: 200, y: 298, gate: ivoCrossOpen },
-  { x: 297, y: 298 },
-  { x: 447, y: 298, gate: sanaPocketOpen },
-  { x: 560, y: 298 },
-  { x: 594, y: 298 },
-  { x: 594, y: 180 },
-  { x: 640, y: 160 },
-  { x: 676, y: 172, act: 'bank' },
-  { x: 594, y: 190 },
-  { x: 594, y: 298 },
-  { x: 447, y: 298 },
-  { x: 560, y: 298, gate: exitRunOpen },
-  { x: 594, y: 340 },
-  { x: 594, y: 390 },
-  { x: 668, y: 458, exit: true },
+  { x: 56, y: 436 },
+  { x: 120, y: 462 },
+  { x: 212, y: 462 },
+  { x: 150, y: 462, gate: mailClear },
+  { x: 138, y: 440 },
+  { x: 138, y: 410 },
+  { x: 138, y: 300 },
+  { x: 138, y: 180 },
+  { x: 138, y: 128, gate: ivoClear },
+  { x: 298, y: 128 },
+  { x: 360, y: 128 },
+  { x: 448, y: 128 },
+  { x: 440, y: 190 },
+  { x: 448, y: 128, gate: sanaClearDining },
+  { x: 540, y: 128 },
+  { x: 600, y: 128 },
+  { x: 640, y: 148 },
+  { x: 700, y: 148 },
+  { x: 760, y: 128, act: 'bank' },
+  { x: 738, y: 180 },
+  { x: 738, y: 210 },
+  { x: 738, y: 261, gate: exitGate },
+  { x: 738, y: 378 },
+  { x: 816, y: 398, exit: true },
 ];
 
-// The lookahead judges cones a little wider than they really are, so a plan never rides the
-// exact edge of a cone where a fraction of a second of drift would get the bot glimpsed.
+// The lookahead judges cones a little wider than they really are and keeps a wider bump
+// radius, so a plan never rides the exact edge of a cone or brushes past a conductor.
 const LOOK_MARGIN = 6;
 const LOOK_ANGLE_MARGIN = (2.5 * Math.PI) / 180;
+const LOOK_BUMP_MARGIN = 10;
 
 const DIRS = [
   [0, 0],
@@ -86,15 +111,15 @@ const DIRS = [
   [1, -1],
 ];
 
-function walk(x, y, ux, uy, speed, covers, seconds, substeps = 2) {
+function walk(x, y, ux, uy, speed, covers, walls, seconds, substeps = 2) {
   const dt = seconds / substeps;
   let px = x;
   let py = y;
   for (let i = 0; i < substeps; i += 1) {
     const nx = px + ux * speed * dt;
-    if (!playerBlocked(nx, py, covers)) px = nx;
+    if (!playerBlocked(nx, py, covers, walls)) px = nx;
     const ny = py + uy * speed * dt;
-    if (!playerBlocked(px, ny, covers)) py = ny;
+    if (!playerBlocked(px, ny, covers, walls)) py = ny;
   }
   return { x: px, y: py };
 }
@@ -135,7 +160,7 @@ function rolloutTargets(route, wpIndex, target) {
   return list;
 }
 
-function evaluate(state, ux, uy, speed, horizon, covers, target, targets) {
+function evaluate(state, ux, uy, speed, horizon, covers, walls, target, targets) {
   let x = state.player.x;
   let y = state.player.y;
   let closest = Infinity;
@@ -158,7 +183,7 @@ function evaluate(state, ux, uy, speed, horizon, covers, target, targets) {
     const t = i * dt;
     const px = x;
     const py = y;
-    const moved = walk(x, y, dirX, dirY, speed, covers, dt, 2);
+    const moved = walk(x, y, dirX, dirY, speed, covers, walls, dt, 2);
     x = moved.x;
     y = moved.y;
     // Sample along the 0.15 s stride too: a 20 px step can jump clean over a waypoint.
@@ -193,10 +218,11 @@ function evaluate(state, ux, uy, speed, horizon, covers, target, targets) {
       const pp = poseAt(g, t, alerted[gi]);
       const rangeNow = g.range * clock.rangeMul;
       const look = guardSeesPoint(
-        { x: pp.x, y: pp.y, facing: pp.facing, rangeNow: rangeNow + LOOK_MARGIN, halfAngleNow: g.halfAngle + clock.angleAdd + LOOK_ANGLE_MARGIN, visionOff: pp.visionOff },
+        { x: pp.x, y: pp.y, facing: pp.facing, rangeNow: rangeNow + LOOK_MARGIN, halfAngleNow: g.halfAngle + clock.angleAdd + LOOK_ANGLE_MARGIN, visionOff: pp.visionOff, bumpRange: GUARD.bumpRange + LOOK_BUMP_MARGIN },
         x,
         y,
         covers,
+        walls,
       );
       if (look.seen) {
         const prox = 1.5 - 0.9 * clamp(look.dist / rangeNow, 0, 1);
@@ -238,6 +264,7 @@ export function botCandidates(state, target, memory, safety, route = null, wpInd
   const targets = rolloutTargets(route, wpIndex, target);
   const p = state.player;
   const covers = state.level.covers;
+  const walls = state.level.walls || [];
   const speed = p.caseState === 'carried' ? PLAYER.carrySpeed : PLAYER.speed;
   const horizon = memory.impatient ? 1.5 : 2.1;
   const riskWeight = !safety ? 0 : memory.impatient ? 1.5 : 4;
@@ -249,8 +276,8 @@ export function botCandidates(state, target, memory, safety, route = null, wpInd
     const len = Math.hypot(dx, dy);
     const ux = len > 0 ? dx / len : 0;
     const uy = len > 0 ? dy / len : 0;
-    if (len > 0 && playerBlocked(p.x + ux * 4, p.y + uy * 4, covers)) continue;
-    const ev = evaluate(state, ux, uy, speed, horizon, covers, target, targets);
+    if (len > 0 && playerBlocked(p.x + ux * 4, p.y + uy * 4, covers, walls)) continue;
+    const ev = evaluate(state, ux, uy, speed, horizon, covers, walls, target, targets);
     const progress = dNow - ev.closest;
     let score = ev.risk * riskWeight - progress * 1.5;
     if (len === 0) {
@@ -408,11 +435,21 @@ export function runBot(level, options = {}) {
   };
 }
 
-// A blind rusher: no route, no gates and no lookahead. It walks straight at the jewel case,
-// banks it, then walks straight at the EXIT, sliding around whatever cover is in the way.
+// A blind rusher: no gates and no lookahead. It follows the same carriage corridors as the
+// safe bot, banks the case, then runs for the EXIT through every cone in the way.
 export const RUSH_ROUTE = Object.freeze([
-  Object.freeze({ x: 676, y: 172, act: 'bank' }),
-  Object.freeze({ x: 668, y: 458, exit: true }),
+  Object.freeze({ x: 138, y: 410 }),
+  Object.freeze({ x: 138, y: 300 }),
+  Object.freeze({ x: 138, y: 128 }),
+  Object.freeze({ x: 298, y: 128 }),
+  Object.freeze({ x: 448, y: 128 }),
+  Object.freeze({ x: 600, y: 128 }),
+  Object.freeze({ x: 700, y: 148 }),
+  Object.freeze({ x: 760, y: 128, act: 'bank' }),
+  Object.freeze({ x: 738, y: 180 }),
+  Object.freeze({ x: 738, y: 261 }),
+  Object.freeze({ x: 738, y: 378 }),
+  Object.freeze({ x: 816, y: 398, exit: true }),
 ]);
 
 export function runRushBot(level, options = {}) {

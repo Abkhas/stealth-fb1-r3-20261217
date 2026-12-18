@@ -28,6 +28,7 @@ let state = null;
 let paused = false;
 let helpOpen = false;
 let almanacIndex = save.lastLevel;
+let almanacState = null;
 let lastCue = null;
 let endDelay = 0;
 let recorded = false;
@@ -65,8 +66,17 @@ function startLevel(idx) {
   screen = 'play';
 }
 
+function syncAlmanacState() {
+  const idx = Math.max(0, Math.min(LEVEL_COUNT - 1, almanacIndex));
+  const st = createSimulation(createLevel(idx));
+  const steps = Math.round(8.0 / STEP);
+  for (let i = 0; i < steps; i += 1) stepSimulation(st, { mx: 0, my: 0, actions: {} }, STEP);
+  almanacState = st;
+}
+
 function openAlmanac() {
   almanacIndex = levelIndex;
+  syncAlmanacState();
   screen = 'almanac';
 }
 
@@ -161,10 +171,10 @@ function update(dt) {
   if (screen === 'almanac') {
     if (input.wasPressed('Escape')) screen = 'title';
     else if (input.wasPressed('Enter') || input.wasPressed('NumpadEnter')) startLevel(almanacIndex);
-    else if (input.wasPressed('ArrowLeft') || input.wasPressed('KeyA')) almanacIndex = Math.max(0, almanacIndex - STOP_COUNT);
-    else if (input.wasPressed('ArrowRight') || input.wasPressed('KeyD')) almanacIndex = Math.min(LEVEL_COUNT - 1, almanacIndex + STOP_COUNT);
-    else if (input.wasPressed('ArrowUp') || input.wasPressed('KeyW')) almanacIndex = Math.max(0, almanacIndex - 1);
-    else if (input.wasPressed('ArrowDown') || input.wasPressed('KeyS')) almanacIndex = Math.min(LEVEL_COUNT - 1, almanacIndex + 1);
+    else if (input.wasPressed('ArrowLeft') || input.wasPressed('KeyA')) { almanacIndex = Math.max(0, almanacIndex - STOP_COUNT); syncAlmanacState(); }
+    else if (input.wasPressed('ArrowRight') || input.wasPressed('KeyD')) { almanacIndex = Math.min(LEVEL_COUNT - 1, almanacIndex + STOP_COUNT); syncAlmanacState(); }
+    else if (input.wasPressed('ArrowUp') || input.wasPressed('KeyW')) { almanacIndex = Math.max(0, almanacIndex - 1); syncAlmanacState(); }
+    else if (input.wasPressed('ArrowDown') || input.wasPressed('KeyS')) { almanacIndex = Math.min(LEVEL_COUNT - 1, almanacIndex + 1); syncAlmanacState(); }
     return;
   }
   if (screen === 'play') {
@@ -185,7 +195,7 @@ function update(dt) {
 function currentView() {
   if (shotView) return shotView;
   if (screen === 'title') return { screen: 'title', demoState, lastLevel: levelIndex, helpOpen };
-  if (screen === 'almanac') return { screen: 'almanac', save, almanacIndex };
+  if (screen === 'almanac') return { screen: 'almanac', save, almanacIndex, state: almanacState };
   if (screen === 'play') return { screen: 'play', state, save, ghost: null, lastCue, paused };
   return { screen: 'grade', state, ledger: state ? state.result : null, save, lastLevel: levelIndex };
 }
@@ -204,7 +214,10 @@ function onPointer(e) {
   const idx = almanacCellAt(px, py);
   if (idx < 0) return;
   if (idx === almanacIndex) startLevel(idx);
-  else almanacIndex = idx;
+  else {
+    almanacIndex = idx;
+    syncAlmanacState();
+  }
 }
 
 let last = performance.now();

@@ -77,6 +77,11 @@ function applyClock(state) {
   }
 }
 
+export function refreshClock(state) {
+  state.clock = clockStateAt(state.clockTime);
+  applyClock(state);
+}
+
 function syncGuards(state, dt) {
   for (let i = 0; i < state.guards.length; i += 1) {
     const g = state.guards[i];
